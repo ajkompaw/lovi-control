@@ -1709,6 +1709,42 @@ fn theme_stamp(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }
 
+fn poll_lyrics(
+    dir: &Path,
+    np: &NowPlaying,
+    ly: &mut LyrState,
+    ly_key: &mut String,
+    rx: &std::sync::mpsc::Receiver<(String, Option<Vec<lyrics::Line>>)>,
+    tx: &std::sync::mpsc::Sender<(String, Option<Vec<lyrics::Line>>)>,
+) {
+    let k = np.track.as_ref().map(|t| t.key()).unwrap_or_default();
+    if k != *ly_key {
+        *ly_key = k.clone();
+        ly.lines.clear();
+        if let Some(t) = np.track.as_ref() {
+            let tx2 = tx.clone();
+            let (ti, ar, al, du) = (t.title.clone(), t.artist.clone(), t.album.clone(), t.len);
+            std::thread::spawn(move || {
+                let r = lyrics::fetch(&ti, &ar, &al, du);
+                let _ = tx2.send((k, r));
+            });
+            log_line("lyrics: lookup");
+        }
+    }
+    while let Ok((k, r)) = rx.try_recv() {
+        if k == *ly_key {
+            ly.key = k;
+            ly.lines = r.unwrap_or_default();
+            log_line(&format!("lyrics: {} lines", ly.lines.len()));
+            let v = serde_json::json!({
+                "key": ly.key,
+                "lines": ly.lines.iter().map(|l| serde_json::json!({"t": l.t, "text": l.text})).collect::<Vec<_>>(),
+            });
+            let _ = fs::write(dir.join("lyrics.json"), v.to_string());
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(|s| s.as_str()).unwrap_or("--dash");
@@ -2054,34 +2090,7 @@ fn main() -> Result<()> {
                     push_hist(&mut hist, &st);
                     np.poll_if_due(&dir);
                     fx.poll(&dir);
-                    {
-                        let k = np.track.as_ref().map(|t| t.key()).unwrap_or_default();
-                        if k != ly_key {
-                            ly_key = k.clone();
-                            ly.lines.clear();
-                            if let Some(t) = np.track.as_ref() {
-                                let tx = lytx.clone();
-                                let (ti, ar, al, du) = (t.title.clone(), t.artist.clone(), t.album.clone(), t.len);
-                                std::thread::spawn(move || {
-                                    let r = lyrics::fetch(&ti, &ar, &al, du);
-                                    let _ = tx.send((k, r));
-                                });
-                                log_line("lyrics: lookup");
-                            }
-                        }
-                        while let Ok((k, r)) = lyrx.try_recv() {
-                            if k == ly_key {
-                                ly.key = k;
-                                ly.lines = r.unwrap_or_default();
-                                log_line(&format!("lyrics: {} lines", ly.lines.len()));
-                                let v = serde_json::json!({
-                                    "key": ly.key,
-                                    "lines": ly.lines.iter().map(|l| serde_json::json!({"t": l.t, "text": l.text})).collect::<Vec<_>>(),
-                                });
-                                let _ = fs::write(dir.join("lyrics.json"), v.to_string());
-                            }
-                        }
-                    }
+                    poll_lyrics(&dir, &np, &mut ly, &mut ly_key, &lyrx, &lytx);
                     {
                         let b = spec.snapshot();
                         let v = serde_json::json!({
@@ -2198,6 +2207,8 @@ fn main() -> Result<()> {
                                     if next > now { std::thread::sleep(next - now); } else { next = now; }
                                     if sent % 10 == 0 {
                                         np.poll_if_due(&dir);
+                                poll_lyrics(&dir, &np, &mut ly, &mut ly_key, &lyrx, &lytx);
+                                        poll_lyrics(&dir, &np, &mut ly, &mut ly_key, &lyrx, &lytx);
                                 fx.poll(&dir);
                                         fx.poll(&dir);
                     fx.poll(&dir);
@@ -2254,6 +2265,7 @@ fn main() -> Result<()> {
                             if let Some((_, _, bg)) = &ocache_img {
                                 let mut frame = bg.clone();
                                 np.poll_if_due(&dir);
+                                poll_lyrics(&dir, &np, &mut ly, &mut ly_key, &lyrx, &lytx);
                                 fx.poll(&dir);
                     fx.poll(&dir);
                     if let Some(stamp) = fs::metadata(dir.join(weather::CONFIG)).and_then(|m| m.modified()).ok() {

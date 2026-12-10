@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- **Lyrics fix**: players often publish a channel in the artist field (e.g. title `"Skusta Clee - Kalimutan Ka (Lyrics)"`, artist `"GOLDY LYRICS"`), which never matches any lyrics database. Lookup now builds candidates — splits `Artist - Title` in the title field, strips `(Lyrics)`, `(Official Video)`, `VEVO`, `- Topic` etc., and tries exact `get` → track/artist `search` → free-text `q=`, preferring synced results with the closest duration.
+- Lyrics now refresh during video/image overlays too, not only between dashboard frames.
+
 ## 0.2.0
 
 - **Audio spectrum** widget: WASAPI loopback capture of the default output device, 1024-point FFT, 48 log-spaced bands, 4–64 bars, vertical or mirrored, optional gradient. Dashboards containing a spectrum widget render at 20 fps (2 fps otherwise).

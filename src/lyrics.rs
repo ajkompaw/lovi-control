@@ -77,35 +77,156 @@ fn from_value(v: &Value) -> Option<Vec<Line>> {
     None
 }
 
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => {
+                if depth > 0 {
+                    depth -= 1
+                }
+            }
+            _ => {
+                if depth == 0 {
+                    out.push(c)
+                }
+            }
+        }
+    }
+    let mut t = out.replace('\u{2013}', "-").replace('\u{2014}', "-");
+    for junk in [
+        "official music video",
+        "official video",
+        "official audio",
+        "lyric video",
+        "lyrics video",
+        "with lyrics",
+        "lyrics",
+        "vevo",
+        "- topic",
+        "audio",
+        "hq",
+        "hd",
+        "mv",
+    ] {
+        t = t.replace(junk, " ");
+        t = t.replace(&junk.to_uppercase(), " ");
+    }
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn looks_like_channel(artist: &str) -> bool {
+    let a = artist.to_lowercase();
+    ["lyrics", "vevo", "topic", "records", "music", "channel", "7clouds", "goldy"]
+        .iter()
+        .any(|k| a.contains(k))
+}
+
+/// (artist, track) pairs worth trying, best first.
+fn candidates(title: &str, artist: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut push = |a: &str, t: &str| {
+        let a = a.trim().to_string();
+        let t = t.trim().to_string();
+        if a.len() > 1 && t.len() > 1 && !out.iter().any(|(x, y)| *x == a && *y == t) {
+            out.push((a, t));
+        }
+    };
+    let t0 = strip_tags(title);
+    let a0 = strip_tags(artist);
+    let split = t0.split_once(" - ").map(|(l, r)| (l.to_string(), r.to_string()));
+    if looks_like_channel(artist) {
+        if let Some((l, r)) = &split {
+            push(l, r);
+            push(r, l);
+        }
+        push(&a0, &t0);
+    } else {
+        push(&a0, &t0);
+        if let Some((l, r)) = &split {
+            push(l, r);
+            push(r, l);
+        }
+    }
+    out
+}
+
+fn best_from(v: &Value, duration: f64) -> Option<Vec<Line>> {
+    let list = v.as_array()?;
+    let mut plain: Option<&Value> = None;
+    let mut synced_best: Option<(&Value, f64)> = None;
+    for item in list.iter().take(8) {
+        let has_synced = item
+            .get("syncedLyrics")
+            .and_then(|x| x.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if has_synced {
+            let d = item.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let diff = if duration > 1.0 { (d - duration).abs() } else { 0.0 };
+            if synced_best.map(|(_, bd)| diff < bd).unwrap_or(true) {
+                synced_best = Some((item, diff));
+            }
+        } else if plain.is_none() {
+            plain = Some(item);
+        }
+    }
+    if let Some((item, _)) = synced_best {
+        if let Some(l) = from_value(item) {
+            return Some(l);
+        }
+    }
+    plain.and_then(|i| from_value(i))
+}
+
+fn try_pair(artist: &str, track: &str, album: &str, duration: f64) -> Option<Vec<Line>> {
+    // exact endpoint first (cheap, needs a duration)
+    if duration > 1.0 {
+        let url = format!(
+            "https://lrclib.net/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
+            weather::enc(track),
+            weather::enc(artist),
+            weather::enc(album),
+            duration.round() as i64
+        );
+        if let Some(body) = weather::http(&url) {
+            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                if let Some(l) = from_value(&v) {
+                    return Some(l);
+                }
+            }
+        }
+    }
+    // forgiving search
+    let url = format!(
+        "https://lrclib.net/api/search?track_name={}&artist_name={}",
+        weather::enc(track),
+        weather::enc(artist)
+    );
+    if let Some(body) = weather::http(&url) {
+        if let Ok(v) = serde_json::from_str::<Value>(&body) {
+            if let Some(l) = best_from(&v, duration) {
+                return Some(l);
+            }
+        }
+    }
+    // free-text last resort
+    let q = format!("{} {}", artist, track);
+    let url = format!("https://lrclib.net/api/search?q={}", weather::enc(&q));
+    let body = weather::http(&url)?;
+    let v: Value = serde_json::from_str(&body).ok()?;
+    best_from(&v, duration)
+}
+
 /// Look up lyrics (synced when available, plain as `t = -1`). Blocking — call from a worker thread.
 pub fn fetch(title: &str, artist: &str, album: &str, duration: f64) -> Option<Vec<Line>> {
     if title.trim().is_empty() {
         return None;
     }
-    let url = format!(
-        "https://lrclib.net/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
-        weather::enc(title),
-        weather::enc(artist),
-        weather::enc(album),
-        duration.round().max(0.0) as i64
-    );
-    if let Some(body) = weather::http(&url) {
-        if let Ok(v) = serde_json::from_str::<Value>(&body) {
-            if let Some(l) = from_value(&v) {
-                return Some(l);
-            }
-        }
-    }
-    // fall back to a fuzzy search: exact matches often carry no timings
-    let url = format!(
-        "https://lrclib.net/api/search?track_name={}&artist_name={}",
-        weather::enc(title),
-        weather::enc(artist)
-    );
-    let body = weather::http(&url)?;
-    let arr: Value = serde_json::from_str(&body).ok()?;
-    for item in arr.as_array()?.iter().take(5) {
-        if let Some(l) = from_value(item) {
+    for (a, t) in candidates(title, artist) {
+        if let Some(l) = try_pair(&a, &t, album, duration) {
             return Some(l);
         }
     }
