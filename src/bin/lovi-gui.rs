@@ -17,12 +17,16 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-const BG: egui::Color32 = egui::Color32::from_rgb(11, 15, 20);
-const PANEL: egui::Color32 = egui::Color32::from_rgb(19, 26, 34);
-const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 237, 243);
-const MUTED: egui::Color32 = egui::Color32::from_rgb(139, 152, 168);
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0, 226, 140);
-const WARN: egui::Color32 = egui::Color32::from_rgb(255, 186, 92);
+const BG: egui::Color32 = egui::Color32::from_rgb(12, 14, 16);
+const PANEL: egui::Color32 = egui::Color32::from_rgb(17, 20, 23);
+const RAISED: egui::Color32 = egui::Color32::from_rgb(22, 26, 30);
+const LINE: egui::Color32 = egui::Color32::from_rgb(35, 42, 48);
+const TEXT: egui::Color32 = egui::Color32::from_rgb(233, 236, 239);
+const SUB: egui::Color32 = egui::Color32::from_rgb(161, 169, 178);
+const MUTED: egui::Color32 = egui::Color32::from_rgb(107, 116, 125);
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 191, 143);
+const WARN: egui::Color32 = egui::Color32::from_rgb(216, 166, 87);
+const DANGER: egui::Color32 = egui::Color32::from_rgb(224, 107, 107);
 
 #[derive(Serialize, Clone, Copy, Default)]
 struct Crop {
@@ -632,7 +636,7 @@ impl App {
         let size = egui::vec2(480.0, 480.0);
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(6, 8, 11));
+        painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(8, 10, 12));
 
         self.update_texture(ctx);
         let Some((iw, ih)) = self.src.as_ref().map(|i| (i.width() as f32, i.height() as f32)) else {
@@ -714,7 +718,7 @@ impl App {
             egui::FontId::monospace(11.0),
             egui::Color32::from_white_alpha(180),
         );
-        painter.rect_stroke(rect.shrink(1.0), 0.0, egui::Stroke::new(2.0, egui::Color32::WHITE));
+        panel_frame(&painter, rect);
     }
 }
 
@@ -737,8 +741,8 @@ impl App {
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(480.0, 480.0), egui::Sense::hover());
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
-            painter.rect_stroke(rect.shrink(1.0), 0.0, egui::Stroke::new(2.0, egui::Color32::WHITE));
+            painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(8, 10, 12));
+            panel_frame(&painter, rect);
             let crop = self.current_crop();
             match self.lcd_mode {
                 0 => {
@@ -773,12 +777,12 @@ impl App {
                 }
             }
 
-            painter.rect_stroke(rect.shrink(1.0), 0.0, egui::Stroke::new(2.0, egui::Color32::WHITE));
+            panel_frame(&painter, rect);
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.set_width(380.0);
-                ui.label(egui::RichText::new("SHOW ON LCD").size(11.0).color(MUTED));
-                ui.radio_value(&mut self.lcd_mode, 0, "Default Dashboard");
+                ui.label(egui::RichText::new("Output").size(11.0).color(MUTED));
+                ui.radio_value(&mut self.lcd_mode, 0, "Dashboard");
                 ui.radio_value(&mut self.lcd_mode, 1, "Photo");
                 ui.radio_value(&mut self.lcd_mode, 2, "Video");
                 if self.lcd_mode == 0 {
@@ -800,7 +804,7 @@ impl App {
                 }
                 ui.add_space(12.0);
                 if ui
-                    .add(egui::Button::new(egui::RichText::new("Apply to LCD").strong().color(egui::Color32::BLACK)).fill(ACCENT).min_size(egui::vec2(300.0, 38.0)))
+                    .add(egui::Button::new(egui::RichText::new("Apply to LCD").size(13.0).color(egui::Color32::from_rgb(18, 20, 22))).fill(egui::Color32::from_rgb(232, 235, 238)).min_size(egui::vec2(0.0, 32.0)))
                     .clicked()
                 {
                     let mut v = serde_json::json!({});
@@ -874,17 +878,81 @@ impl eframe::App for App {
         let busy = self.loading_preview || self.expect_mode.is_some() || self.player.is_some() || self.tab == 1;
         ctx.request_repaint_after(Duration::from_millis(if busy { 66 } else { 1000 }));
 
-        egui::TopBottomPanel::top("top")
-            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 12.0)))
+        egui::SidePanel::left("nav")
+            .exact_width(248.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::none()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin { left: 16.0, right: 16.0, top: 20.0, bottom: 16.0 }),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Lovi Control").size(20.0).strong().color(TEXT));
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 3.0, ACCENT);
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new("Lovi Control").size(15.0).color(TEXT));
+                });
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new("480 x 480 LCD").size(11.0).color(MUTED));
+                ui.add_space(28.0);
+                ui.label(egui::RichText::new("Workspace").size(11.0).color(MUTED));
+                ui.add_space(6.0);
+                for (idx, name) in [(0usize, "Media"), (1, "Designer"), (2, "LCD")] {
+                    let sel = self.tab == idx;
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 32.0),
+                        egui::Sense::click(),
+                    );
+                    {
+                        let p = ui.painter();
+                        if sel {
+                            p.rect_filled(rect, 8.0, RAISED);
+                            p.rect_filled(
+                                egui::Rect::from_min_size(
+                                    rect.left_top() + egui::vec2(0.0, 8.0),
+                                    egui::vec2(2.0, 16.0),
+                                ),
+                                1.0,
+                                ACCENT,
+                            );
+                        } else if resp.hovered() {
+                            p.rect_filled(rect, 8.0, egui::Color32::from_rgb(20, 24, 28));
+                        }
+                        p.text(
+                            rect.left_center() + egui::vec2(14.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            name,
+                            egui::FontId::new(13.0, egui::FontFamily::Proportional),
+                            if sel { TEXT } else { SUB },
+                        );
+                    }
+                    if resp.clicked() {
+                        self.tab = idx;
+                    }
+                    ui.add_space(2.0);
+                }
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    let disconnected = self.status.starts_with("LCD: disconnected");
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(r.center(), 3.0, if disconnected { DANGER } else { ACCENT });
+                        ui.label(
+                            egui::RichText::new(&self.status)
+                                .size(11.0)
+                                .family(egui::FontFamily::Monospace)
+                                .color(if disconnected { DANGER } else { SUB }),
+                        );
+                    });
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new("480 x 480 LCD").size(12.0).color(MUTED));
-                    ui.add_space(16.0);
                     let mut on = self.startup;
                     if ui
-                        .checkbox(&mut on, egui::RichText::new("Start with Windows").size(12.0))
+                        .checkbox(
+                            &mut on,
+                            egui::RichText::new("Start with Windows").size(12.0).color(SUB),
+                        )
                         .changed()
                     {
                         match set_autostart(on) {
@@ -903,25 +971,30 @@ impl eframe::App for App {
                             }
                         }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let color = if self.status.starts_with("LCD: disconnected") {
-                            egui::Color32::from_rgb(255, 110, 110)
-                        } else {
-                            MUTED
-                        };
-                        ui.label(egui::RichText::new(&self.status).size(12.0).color(color));
-                    });
+                    ui.add_space(12.0);
+                    ui.separator();
                 });
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 12.0)))
+            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin {
+                left: 28.0,
+                right: 28.0,
+                top: 24.0,
+                bottom: 24.0,
+            }))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(self.tab == 0, "Media").clicked() { self.tab = 0; }
-                    if ui.selectable_label(self.tab == 1, "Designer").clicked() { self.tab = 1; }
-                    if ui.selectable_label(self.tab == 2, "LCD").clicked() { self.tab = 2; }
-                });
+                let (title, subtitle) = match self.tab {
+                    1 => ("Designer", "Widgets, properties and themes"),
+                    2 => ("LCD", "What the panel shows"),
+                    _ => ("Media", "Photo, video and crop"),
+                };
+                ui.label(egui::RichText::new(title).size(20.0).color(TEXT));
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new(subtitle).size(12.0).color(MUTED));
+                ui.add_space(18.0);
+                ui.separator();
+                ui.add_space(18.0);
                 if self.tab == 2 {
                     self.lcd_ui(ui, ctx);
                     return;
@@ -935,24 +1008,78 @@ impl eframe::App for App {
                     return;
                 }
                 ui.horizontal_top(|ui| {
-                    self.preview(ui, ctx);
-                    ui.add_space(18.0);
                     ui.vertical(|ui| {
-                        ui.set_width(400.0);
+                        self.preview(ui, ctx);
+                        ui.add_space(10.0);
+                        ui.label(
+                            egui::RichText::new("480 x 480  ·  JPEG")
+                                .size(11.0)
+                                .family(egui::FontFamily::Monospace)
+                                .color(MUTED),
+                        );
+                    });
+                    ui.add_space(32.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(340.0);
 
+                        section_label(ui, "Source");
+                        ui.add_space(10.0);
+                        match &self.path {
+                            Some(p) => {
+                                ui.label(
+                                    egui::RichText::new(
+                                        p.file_name().unwrap_or_default().to_string_lossy(),
+                                    )
+                                    .size(13.0)
+                                    .color(TEXT),
+                                );
+                                ui.add_space(2.0);
+                                let kind = if self.is_video { "video" } else { "photo" };
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} x {}  ·  {}",
+                                        self.src_w, self.src_h, kind
+                                    ))
+                                    .size(11.0)
+                                    .family(egui::FontFamily::Monospace)
+                                    .color(MUTED),
+                                );
+                            }
+                            None => {
+                                ui.label(
+                                    egui::RichText::new("No photo or video selected")
+                                        .size(13.0)
+                                        .color(TEXT),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new("JPG, PNG, MP4 or MKV")
+                                        .size(11.0)
+                                        .color(MUTED),
+                                );
+                            }
+                        }
+                        ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            if ui.add(egui::Button::new(egui::RichText::new("Photo...").size(14.0)).min_size(egui::vec2(120.0, 34.0))).clicked() {
+                            if primary_button(ui, "Choose photo").clicked() {
                                 glog("photo button clicked");
-                                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp", "bmp"]).pick_file() {
+                                if let Some(p) = rfd::FileDialog::new()
+                                    .add_filter("Images", &["jpg", "jpeg", "png", "webp", "bmp"])
+                                    .pick_file()
+                                {
                                     glog(&format!("photo picked {}", p.display()));
                                     self.start_load(p, false);
                                 } else {
                                     glog("photo dialog cancelled");
                                 }
                             }
-                            if ui.add(egui::Button::new(egui::RichText::new("Video...").size(14.0)).min_size(egui::vec2(120.0, 34.0))).clicked() {
+                            ui.add_space(4.0);
+                            if ghost_button(ui, "Choose video").clicked() {
                                 glog("video button clicked");
-                                if let Some(p) = rfd::FileDialog::new().add_filter("Videos", &["mp4", "mkv", "mov", "webm", "avi"]).pick_file() {
+                                if let Some(p) = rfd::FileDialog::new()
+                                    .add_filter("Videos", &["mp4", "mkv", "mov", "webm", "avi"])
+                                    .pick_file()
+                                {
                                     glog(&format!("video picked {}", p.display()));
                                     self.start_load(p, true);
                                 } else {
@@ -961,55 +1088,94 @@ impl eframe::App for App {
                             }
                         });
 
-                        if let Some(p) = &self.path {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(p.file_name().unwrap_or_default().to_string_lossy()).size(13.0).color(TEXT));
-                        }
-
                         if self.loading_preview {
                             ui.add_space(10.0);
                             ui.horizontal(|ui| {
                                 ui.add(egui::Spinner::new());
-                                ui.label(egui::RichText::new("Reading media...").size(13.0).color(MUTED));
+                                ui.label(
+                                    egui::RichText::new("Reading media").size(12.0).color(MUTED),
+                                );
                             });
                         }
 
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(8.0);
+                        ui.add_space(22.0);
+                        hairline(ui);
+                        ui.add_space(18.0);
 
-                        ui.checkbox(&mut self.crop_on, egui::RichText::new("Square crop (480 x 480)").size(14.0).color(TEXT));
+                        section_label(ui, "Crop");
+                        ui.add_space(10.0);
+                        ui.checkbox(
+                            &mut self.crop_on,
+                            egui::RichText::new("Square 480 x 480").size(13.0).color(TEXT),
+                        );
                         if self.crop_on {
-                            let src = self.current_crop().map(|c| format!("{} px at {},{}", c.size, c.x, c.y)).unwrap_or_default();
-                            ui.label(egui::RichText::new(format!("source crop: {src}")).size(12.0).color(MUTED));
-                            if ui.button("Reset crop").clicked() {
+                            ui.add_space(8.0);
+                            if let Some(c) = self.current_crop() {
+                                egui::Grid::new("cropmeta")
+                                    .num_columns(2)
+                                    .spacing([16.0, 5.0])
+                                    .show(ui, |ui| {
+                                        let mono = |s: String| {
+                                            egui::RichText::new(s)
+                                                .size(11.0)
+                                                .family(egui::FontFamily::Monospace)
+                                                .color(SUB)
+                                        };
+                                        ui.label(
+                                            egui::RichText::new("Size").size(11.0).color(MUTED),
+                                        );
+                                        ui.label(mono(format!("{} px", c.size)));
+                                        ui.end_row();
+                                        ui.label(
+                                            egui::RichText::new("Offset").size(11.0).color(MUTED),
+                                        );
+                                        ui.label(mono(format!("{}, {}", c.x, c.y)));
+                                        ui.end_row();
+                                    });
+                            }
+                            ui.add_space(8.0);
+                            if ghost_button(ui, "Reset crop").clicked() {
                                 if let Some(img) = &self.src {
                                     let (w, h) = (img.width() as f32, img.height() as f32);
                                     self.crop_size = w.min(h);
-                                    self.crop_pos = egui::pos2((w - self.crop_size) / 2.0, (h - self.crop_size) / 2.0);
+                                    self.crop_pos =
+                                        egui::pos2((w - self.crop_size) / 2.0, (h - self.crop_size) / 2.0);
                                 }
                             }
                         } else {
-                            ui.label(egui::RichText::new("Letterbox: whole image, black bars").size(12.0).color(MUTED));
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("Whole frame, letterboxed")
+                                    .size(11.0)
+                                    .color(MUTED),
+                            );
                         }
 
                         if self.is_video {
-                            ui.add_space(8.0);
+                            ui.add_space(16.0);
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("FPS").size(13.0).color(MUTED));
+                                ui.label(egui::RichText::new("Frame rate").size(12.0).color(SUB));
                                 ui.add(egui::Slider::new(&mut self.fps, 5..=30).show_value(true));
                             });
-                            ui.label(egui::RichText::new("20 fps is the safe default; 4K sources take longer to prepare.").size(11.0).color(MUTED));
+                            ui.add_space(2.0);
+                            ui.label(
+                                egui::RichText::new("20 fps is the safe default")
+                                    .size(11.0)
+                                    .color(MUTED),
+                            );
                         }
 
-                        ui.add_space(14.0);
-                        let can_send = self.src.is_some() && !self.loading_preview && self.expect_mode.is_none();
+                        ui.add_space(22.0);
+                        hairline(ui);
+                        ui.add_space(18.0);
+
+                        section_label(ui, "Output");
+                        ui.add_space(10.0);
+                        let can_send =
+                            self.src.is_some() && !self.loading_preview && self.expect_mode.is_none();
                         ui.add_enabled_ui(can_send, |ui| {
-                            let label = if self.is_video { "Play video on LCD" } else { "Show photo on LCD" };
-                            let btn = egui::Button::new(egui::RichText::new(label).size(15.0).strong().color(egui::Color32::BLACK))
-                                .fill(ACCENT)
-                                .min_size(egui::vec2(400.0, 42.0));
-                            if ui.add(btn).clicked() {
+                            let label = if self.is_video { "Play on panel" } else { "Send to panel" };
+                            if primary_button(ui, label).clicked() {
                                 let mode = if self.is_video { "video" } else { "image" };
                                 self.send(mode);
                             }
@@ -1021,35 +1187,35 @@ impl eframe::App for App {
                                 ui.add(egui::Spinner::new());
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "Working on the LCD... {}s (4K video can take 30-60 s)",
+                                        "Working on the panel... {} s",
                                         t.elapsed().as_secs()
                                     ))
-                                    .size(12.0)
+                                    .size(11.0)
                                     .color(WARN),
                                 );
                             });
                         }
 
                         ui.add_space(16.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new("DASHBOARD").size(11.0).color(MUTED));
+                        ui.label(egui::RichText::new("Theme").size(11.0).color(MUTED));
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             egui::ComboBox::from_id_salt("theme")
                                 .selected_text(&self.theme)
-                                .width(140.0)
+                                .width(150.0)
                                 .show_ui(ui, |ui| {
                                     for t in ["midnight", "neon", "minimal"] {
                                         ui.selectable_value(&mut self.theme, t.to_string(), t);
                                     }
                                 });
-                            if ui.button("Show dashboard").clicked() {
+                            ui.add_space(4.0);
+                            if ghost_button(ui, "Send dashboard").clicked() {
                                 self.send("dashboard");
                             }
                         });
 
-                        ui.add_space(12.0);
-                        ui.label(egui::RichText::new(&self.message).size(12.0).color(MUTED));
+                        ui.add_space(14.0);
+                        ui.label(egui::RichText::new(&self.message).size(11.0).color(MUTED));
                     });
                 });
             });
@@ -1146,6 +1312,55 @@ fn lerp32(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let t = t.clamp(0.0, 1.0);
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     egui::Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+}
+
+fn section_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).size(11.0).color(MUTED));
+}
+
+fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(text)
+                .size(13.0)
+                .color(egui::Color32::from_rgb(18, 20, 22)),
+        )
+        .fill(egui::Color32::from_rgb(232, 235, 238))
+        .min_size(egui::vec2(0.0, 32.0)),
+    )
+}
+
+fn ghost_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).size(13.0).color(SUB))
+            .fill(egui::Color32::TRANSPARENT)
+            .stroke(egui::Stroke::new(1.0, LINE))
+            .min_size(egui::vec2(0.0, 32.0)),
+    )
+}
+
+fn hairline(ui: &mut egui::Ui) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 0.0, LINE);
+}
+
+/// Hairline frame plus registration ticks: the signature around every panel canvas.
+fn panel_frame(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, LINE));
+    let c = egui::Color32::from_rgb(74, 84, 92);
+    let s = egui::Stroke::new(1.0, c);
+    let t = 10.0;
+    for (p, dx, dy) in [
+        (rect.left_top(), 1.0, 1.0),
+        (rect.right_top(), -1.0, 1.0),
+        (rect.left_bottom(), 1.0, -1.0),
+        (rect.right_bottom(), -1.0, -1.0),
+    ] {
+        let a = p + egui::vec2(6.0 * dx, 6.0 * dy);
+        painter.line_segment([a, a + egui::vec2(t * dx, 0.0)], s);
+        painter.line_segment([a, a + egui::vec2(0.0, t * dy)], s);
+    }
 }
 
 fn c32(s: &Option<String>, d: egui::Color32) -> egui::Color32 {
@@ -1347,7 +1562,7 @@ impl Designer {
             return;
         }
         self.fonts_dirty = false;
-        let mut defs = egui::FontDefinitions::default();
+        let mut defs = base_fonts();
         for (n, d) in &self.loaded_fonts {
             defs.font_data.insert(n.clone(), d.clone());
             defs.families.insert(egui::FontFamily::Name(n.clone().into()), vec![n.clone()]);
@@ -1807,8 +2022,8 @@ impl Designer {
         ui.horizontal_top(|ui| {
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(480.0, 480.0), egui::Sense::click_and_drag());
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
-            painter.rect_stroke(rect.shrink(1.0), 0.0, egui::Stroke::new(2.0, egui::Color32::WHITE));
+            painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(8, 10, 12));
+            panel_frame(&painter, rect);
             let texture = live_tex.or(self.tex.as_ref());
             let full_uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             let (uv, target) = if src_w > 0 && src_h > 0 {
@@ -2482,31 +2697,41 @@ if self.sel == Some(i) {
             if resp.drag_stopped() {
                 self.drag = None;
             }
-            painter.rect_stroke(rect.shrink(1.0), 0.0, egui::Stroke::new(2.0, egui::Color32::WHITE));
+            panel_frame(&painter, rect);
 
             ui.add_space(14.0);
             ui.vertical(|ui| {
                 ui.set_width(390.0);
-                ui.horizontal_wrapped(|ui| {
-                    for (label, k) in [
-                        ("Text", "text"),
-                        ("Metric", "metric"),
-                        ("Bar", "bar"),
-                        ("Ring", "ring"),
-                        ("Graph", "graph"),
-                        ("Clock", "clock"),
-                        ("Image", "image"),
-                        ("Rect", "rect"),
-                        ("Music", "nowplaying"),
-                        ("Weather", "weather"),
-                        ("FPS", "fps"),
-                        ("Spectrum", "spectrum"),
-                        ("Lyrics", "lyrics"),
-                    ] {
-                        if ui.button(label).clicked() {
-                            self.add(k);
+                ui.horizontal(|ui| {
+                    ui.menu_button(egui::RichText::new("Add widget").size(13.0), |ui| {
+                        for (label, k) in [
+                            ("Text", "text"),
+                            ("Metric", "metric"),
+                            ("Bar", "bar"),
+                            ("Ring", "ring"),
+                            ("Graph", "graph"),
+                            ("Clock", "clock"),
+                            ("Image", "image"),
+                            ("Rect", "rect"),
+                            ("Music", "nowplaying"),
+                            ("Weather", "weather"),
+                            ("FPS", "fps"),
+                            ("Spectrum", "spectrum"),
+                            ("Lyrics", "lyrics"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                self.add(k);
+                                ui.close_menu();
+                            }
                         }
-                    }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{} widgets", self.widgets.len()))
+                                .size(11.0)
+                                .color(MUTED),
+                        );
+                    });
                 });
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(150.0).drag_to_scroll(false).show(ui, |ui| {
@@ -2519,12 +2744,18 @@ if self.sel == Some(i) {
                                     None => String::new(),
                                 }
                             };
-                            format!(
-                                "{:>2}. {:<7} {}",
-                                i,
-                                kind,
-                                self.widgets[i].metric.clone().or(self.widgets[i].text.clone()).unwrap_or_default()
-                            )
+                            {
+                                let detail = self.widgets[i]
+                                    .metric
+                                    .clone()
+                                    .or_else(|| self.widgets[i].text.clone())
+                                    .unwrap_or_default();
+                                if detail.is_empty() {
+                                    kind
+                                } else {
+                                    format!("{}  -  {}", kind, detail)
+                                }
+                            }
                         })
                         .collect();
                     let sel_now = self.sel;
@@ -2534,20 +2765,20 @@ if self.sel == Some(i) {
                         for i in 0..labels.len() {
                             let inner = ui.dnd_drag_source(egui::Id::new(("wdrag", i)), i, |ui| {
                                 let (rect, response) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 22.0),
+                                    egui::vec2(ui.available_width(), 28.0),
                                     egui::Sense::click(),
                                 );
                                 let bg = if sel_now == Some(i) {
-                                    egui::Color32::from_rgb(28, 64, 50)
+                                    RAISED
                                 } else {
-                                    egui::Color32::from_rgb(19, 26, 34)
+                                    egui::Color32::TRANSPARENT
                                 };
                                 ui.painter().rect_filled(rect, 0.0, bg);
                                 ui.painter().text(
-                                    rect.left_center() + egui::vec2(4.0, 0.0),
+                                    rect.left_center() + egui::vec2(10.0, 0.0),
                                     egui::Align2::LEFT_CENTER,
                                     &labels[i],
-                                    egui::FontId::proportional(12.0),
+                                    egui::FontId::proportional(12.5),
                                     TEXT,
                                 );
                                 (rect, response)
@@ -2828,21 +3059,21 @@ if self.sel == Some(i) {
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("Background dim");
+                    ui.label(egui::RichText::new("Background dim").size(11.0).color(MUTED));
                     ui.add(egui::Slider::new(&mut self.scrim, 0.0..=0.9).show_value(true));
                 });
                 ui.horizontal(|ui| {
-                    ui.label("name");
+                    ui.label(egui::RichText::new("Theme name").size(11.0).color(MUTED));
                     ui.add(egui::TextEdit::singleline(&mut self.theme_name).desired_width(120.0));
-                    if ui.button("Save").clicked() {
+                    if ghost_button(ui, "Save").clicked() {
                         self.save();
                     }
-                    if ui.button(egui::RichText::new("Apply to LCD").strong()).clicked() {
+                    if primary_button(ui, "Apply to LCD").clicked() {
                         self.apply(path, crop, is_video, fps);
                     }
                 });
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("THEMES").size(11.0).color(MUTED));
+                ui.label(egui::RichText::new("Themes").size(11.0).color(MUTED));
                 egui::ScrollArea::vertical().id_salt("gallery").max_height(300.0).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let names = self.theme_files.clone();
@@ -2884,7 +3115,7 @@ if self.sel == Some(i) {
                 });                if !self.status.is_empty() {
                     ui.label(egui::RichText::new(&self.status).size(11.0).color(MUTED));
                 }
-                ui.label(egui::RichText::new("Drag to move - drag the corner handle to resize - all elements are resizable").size(11.0).color(MUTED));
+                ui.label(egui::RichText::new("Drag to move, corner handle to resize").size(11.0).color(MUTED));
             });
         });
     }
@@ -3455,28 +3686,85 @@ fn paint_widgets(
     }
 }
 
+fn base_fonts() -> egui::FontDefinitions {
+    let mut defs = egui::FontDefinitions::default();
+    // Platform faces instead of egui's defaults: Segoe UI for chrome, Consolas for figures.
+    if let Ok(data) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+        defs.font_data.insert("ui-sans".into(), egui::FontData::from_owned(data));
+        if let Some(f) = defs.families.get_mut(&egui::FontFamily::Proportional) {
+            f.insert(0, "ui-sans".into());
+        }
+    }
+    if let Ok(data) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
+        defs.font_data.insert("ui-mono".into(), egui::FontData::from_owned(data));
+        if let Some(f) = defs.families.get_mut(&egui::FontFamily::Monospace) {
+            f.insert(0, "ui-mono".into());
+        }
+    }
+    defs
+}
+
 fn style(ctx: &egui::Context) {
+    ctx.set_fonts(base_fonts());
+    // Never follow the OS theme: the product is a dark instrument panel.
+    ctx.set_theme(egui::ThemePreference::Dark);
+
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
     visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = egui::Color32::from_rgb(8, 11, 15);
-    visuals.widgets.inactive.bg_fill = PANEL;
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(28, 38, 49);
-    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(34, 46, 59);
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    visuals.selection.bg_fill = ACCENT.linear_multiply(0.35);
-    visuals.widgets.inactive.weak_bg_fill = PANEL;
-    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(28, 38, 49);
-    visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(34, 46, 59);
-    visuals.widgets.noninteractive.bg_fill = BG;
-    visuals.widgets.noninteractive.weak_bg_fill = BG;
+    visuals.extreme_bg_color = egui::Color32::from_rgb(9, 11, 13);
+    visuals.faint_bg_color = RAISED;
     visuals.override_text_color = Some(TEXT);
-    ctx.set_visuals(visuals);
+    visuals.window_rounding = egui::Rounding::same(12.0);
+    visuals.menu_rounding = egui::Rounding::same(10.0);
+    visuals.window_shadow = egui::epaint::Shadow::NONE;
+    visuals.popup_shadow = egui::epaint::Shadow::NONE;
 
-    let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(10.0, 6.0);
-    ctx.set_style(style);
+    visuals.widgets.noninteractive.bg_fill = PANEL;
+    visuals.widgets.noninteractive.weak_bg_fill = PANEL;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, LINE);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, SUB);
+    visuals.widgets.noninteractive.rounding = egui::Rounding::same(10.0);
+
+    visuals.widgets.inactive.bg_fill = RAISED;
+    visuals.widgets.inactive.weak_bg_fill = RAISED;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, LINE);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    visuals.widgets.inactive.rounding = egui::Rounding::same(8.0);
+
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(30, 36, 41);
+    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(30, 36, 41);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(48, 57, 64));
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    visuals.widgets.hovered.rounding = egui::Rounding::same(8.0);
+    visuals.widgets.hovered.expansion = 0.0;
+
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(36, 43, 49);
+    visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(36, 43, 49);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(56, 66, 74));
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    visuals.widgets.active.rounding = egui::Rounding::same(8.0);
+    visuals.widgets.active.expansion = 0.0;
+
+    visuals.selection.bg_fill = ACCENT.linear_multiply(0.26);
+    visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+    visuals.hyperlink_color = ACCENT;
+
+    ctx.all_styles_mut(|style| {
+        style.visuals = visuals.clone();
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(11.0, 6.0);
+        style.spacing.window_margin = egui::Margin::same(16.0);
+        style.spacing.menu_margin = egui::Margin::same(6.0);
+        style.text_styles = [
+            (egui::TextStyle::Heading, egui::FontId::new(20.0, egui::FontFamily::Proportional)),
+            (egui::TextStyle::Body, egui::FontId::new(13.0, egui::FontFamily::Proportional)),
+            (egui::TextStyle::Button, egui::FontId::new(13.0, egui::FontFamily::Proportional)),
+            (egui::TextStyle::Small, egui::FontId::new(11.0, egui::FontFamily::Proportional)),
+            (egui::TextStyle::Monospace, egui::FontId::new(12.0, egui::FontFamily::Monospace)),
+        ]
+        .into();
+    });
 }
 
 fn main() -> eframe::Result<()> {

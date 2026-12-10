@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — designed, not vibecoded
+
+Full interface pass following the unslop method ([heydamir/unslop](https://github.com/heydamir/unslop), CC BY 4.0).
+
+- **Shell**: a 248 px navigation rail replaces the top bar and tab strip. Brand, workspace, three destinations, and a footer with the live link status in mono plus the autostart toggle.
+- **Type**: Segoe UI for the interface and Consolas for figures, five sizes, no uppercase tracked labels, sentence case throughout.
+- **Colour**: one graphite ramp (background, panel, raised, hairline), three text roles, one mint accent. The OS light theme can no longer leak in.
+- **Surfaces**: controls sit at radius 8, grouped columns at 12; borders are hairlines instead of white 2 px frames.
+- **Canvas signature**: every panel preview now has registration ticks and a hairline frame — the one detail that belongs to this product.
+- **Designer**: thirteen equal buttons became one `Add widget` menu; layers are reorderable rows with a quiet selection bar; `Apply to LCD` is the single primary action.
+- **Media / LCD**: source, crop, output and theme grouped into labelled sections with aligned mono values; primary actions are off-white, secondary actions are ghost buttons.
+- Copy: "SHOW ON LCD" → "Output", "THEMES" → "Themes", "DEFAULT DASHBOARD" → "Dashboard", no ellipsis buttons, no exclamation.
+
 ## 0.2.3
 
 - **Fixed the panel blinking.** Two causes, both fixed:

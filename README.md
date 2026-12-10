@@ -8,7 +8,15 @@ No vendor software, no Electron, no background bloat: a small Rust daemon speaks
 
 ![theme designer](docs/designer.png)
 
-*Designer: 480×480 canvas with a live sensor preview (demo values), the widget palette, per-widget properties and the saved-theme gallery.*
+*Designer: a 480×480 canvas with registration ticks, a single "Add widget" menu, a reorderable layer list and the theme gallery (demo values).*
+
+![media](docs/media.png)
+
+*Media: source, crop and output grouped into one quiet column; the canvas is the only saturated thing on screen.*
+
+![panel output](docs/lcd.png)
+
+*LCD: pick what the panel shows — dashboard theme, photo or video.*
 
 ## Why
 
@@ -95,6 +103,11 @@ Everything lives next to the executables:
 - Weather goes to Open-Meteo with only the coordinates **you** configure, cached locally for 15 minutes.
 - Media metadata (title/artist/artwork) is read locally from the Windows media session and never leaves the machine.
 - FPS is read from local shared memory.
+
+## Credits
+
+- Interface design pass follows [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), licensed CC BY 4.0.
+- Panel protocol was reverse-engineered from the vendor client and verified against one panel model.
 
 ## Disclaimer
 
