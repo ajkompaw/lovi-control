@@ -1004,7 +1004,12 @@ impl eframe::App for App {
                         self.src.as_ref().map(|_| Crop { x: 0, y: 0, size: 0 })
                     });
                     let src = self.src.clone();
-                    self.designer.ui(ui, ctx, src.as_ref(), crop, self.path.as_deref(), self.is_video, self.fps, self.src_w, self.src_h, self.live_tex.as_ref());
+                    egui::ScrollArea::vertical()
+                        .id_salt("designerpage")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.designer.ui(ui, ctx, src.as_ref(), crop, self.path.as_deref(), self.is_video, self.fps, self.src_w, self.src_h, self.live_tex.as_ref());
+                        });
                     return;
                 }
                 ui.horizontal_top(|ui| {

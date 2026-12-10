@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- **Designer scrolling.** With a tall widget selected (weather has ~10 property rows) the inspector ran past the window and could not be reached. The Designer page now scrolls as a whole, so every property, the theme gallery and the Apply action stay reachable at any window size.
+- The inspector keeps its full width while scrolling instead of being squeezed by a nested scroll container.
+
 ## 0.3.0 — designed, not vibecoded
 
 Full interface pass following the unslop method ([heydamir/unslop](https://github.com/heydamir/unslop), CC BY 4.0).
