@@ -1,8 +1,7 @@
 //! Game FPS from the RivaTuner Statistics Server shared memory ("RTSSSharedMemoryV2").
 //! RTSS ships with MSI Afterburner and hooks D3D/OpenGL/Vulkan apps.
 
-use std::collections::HashMap;
-use std::time::Instant;
+use std::collections::HashSet;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Memory::{
@@ -16,9 +15,7 @@ pub struct Sample {
     pub fps: f64,
 }
 
-pub struct State {
-    prev: HashMap<u32, (u32, Instant)>,
-}
+pub struct State;
 
 struct Entry {
     pid: u32,
@@ -63,10 +60,13 @@ fn read_entries() -> Option<Vec<Entry>> {
                 if name.is_empty() {
                     continue;
                 }
-                let frames = rd(e + 276);
-                let time0 = rd(e + 268);
-                let time1 = rd(e + 272);
-                out.push(Entry { pid, name, frames, time0, time1 });
+                out.push(Entry {
+                    pid,
+                    name,
+                    frames: rd(e + 276),
+                    time0: rd(e + 268),
+                    time1: rd(e + 272),
+                });
             }
         }
         UnmapViewOfFile(view);
@@ -87,11 +87,11 @@ fn fg_pid() -> u32 {
     }
 }
 
-use std::collections::HashSet;
-
 fn visible_pids() -> HashSet<u32> {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, IsIconic, IsWindowVisible,
+    };
 
     unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
@@ -114,34 +114,38 @@ fn visible_pids() -> HashSet<u32> {
 
 impl State {
     pub fn new() -> Self {
-        Self { prev: HashMap::new() }
+        Self
     }
 
-    /// FPS of the app in front of the user, measured from frame-counter deltas.
-    /// Returns None until two samples exist, and when nothing is rendering.
+    /// FPS of the app in front of the user.
+    ///
+    /// RTSS keeps a rolling window (~1 s) per app: `dwFrames` counts the frames
+    /// presented inside `dwTime0..dwTime1`, and the window then resets. The only
+    /// stable measurement is therefore `frames / span` over that completed window.
+    /// Returns None when nothing is rendering or RTSS is not running.
     pub fn sample(&mut self) -> Option<Sample> {
         let entries = read_entries()?;
-        let now = Instant::now();
         let fg = fg_pid();
         let visible = visible_pids();
+        let newest_tick = entries.iter().map(|e| e.time1).max().unwrap_or(0);
+
         let mut best: Option<(f64, String, u8)> = None;
-        let mut next_prev = HashMap::new();
-
         for e in &entries {
-            next_prev.insert(e.pid, (e.frames, now));
-
-            let Some((pframes, at)) = self.prev.get(&e.pid) else {
-                continue;
-            };
-            let dt = now.duration_since(*at).as_secs_f64();
-            if dt < 0.4 {
+            if e.pid == 0 {
                 continue;
             }
-            let df = e.frames.wrapping_sub(*pframes) as f64;
-            if df < 5.0 {
+            let span = e.time1.saturating_sub(e.time0) as f64;
+            if span < 300.0 {
                 continue;
             }
-            let fps = df / dt;
+            // a closed app stops refreshing its window
+            if newest_tick.saturating_sub(e.time1) > 2500 {
+                continue;
+            }
+            if (e.frames as f64) < 8.0 {
+                continue;
+            }
+            let fps = e.frames as f64 * 1000.0 / span;
             if !(8.0..=480.0).contains(&fps) {
                 continue;
             }
@@ -168,9 +172,8 @@ impl State {
                 best = Some((fps, base, prio));
             }
         }
-        self.prev = next_prev;
         best.map(|(fps, name, _)| Sample {
-            fps: (fps * 10.0).round() / 10.0,
+            fps: fps.round(),
             name,
         })
     }

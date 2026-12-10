@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4
+
+- **FPS reading corrected for RTSS's rolling window.** RTSS does not expose a cumulative frame counter: each entry holds `dwFrames` for the window `dwTime0..dwTime1` (~1 s), and the window then resets. The previous delta-based sampler therefore saw resets and reported garbage (20 fps for a 200 fps game).
+- The sampler now divides frames by the window span, requires a span of at least 300 ms, ignores entries whose window has not refreshed in 2.5 s (closed apps), clamps to 8–480 fps, and still prefers the foreground app.
+- Verified live with Forza Horizon 6: 209 → 219 → 213 fps, reported as `forzahorizon6.exe`, ~1 s updates.
+
 ## 0.3.3
 
 - **FPS numbers are real now.** The sampler had two sources of garbage:
