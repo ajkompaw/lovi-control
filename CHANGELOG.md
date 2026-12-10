@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6
+
+- **Fixed the video jumping 180° after "Apply to LCD".** Video mode and overlay mode both extracted frames into the same `frames\` folder while keeping separate caches keyed only by path/crop/fps. Playing the video, then applying a theme, meant the overlay reused its stale key, skipped re-extraction, and read frames that had already been rotated by the video pipeline — then rotated them again at composite. Each mode now owns its cache (`frames-video\`, `frames-overlay\`).
+
 ## 0.3.5
 
 - New built-in theme **`paper`**: a light, minimalist dashboard on a paper-white ground — huge clock, long date, three metric rows with hairline rules, mono figures and a single mint bar as the only accent. No gradients, no rings, no glow.

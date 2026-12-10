@@ -5,6 +5,8 @@
 
 # ---- runtime state (machine-specific) ----
 /frames/
+/frames-overlay/
+/frames-video/
 /proxies/
 command.json
 status.json

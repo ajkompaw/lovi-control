@@ -2215,7 +2215,7 @@ fn main() -> Result<()> {
                             let key = (path.clone(), cmd.crop.clone(), fps);
                             let fresh = ocache.as_ref().map(|c| (&c.0, &c.1, c.2)) != Some((&key.0, &key.1, key.2));
                             if fresh {
-                                let cache_dir = dir.join("frames");
+                                let cache_dir = dir.join("frames-overlay");
                                 match extract_frames_ui(&mut l, &p, Path::new(&path), fps, cmd.crop.as_ref(), 0, rotate, &cache_dir, &dir) {
                                     Ok(frames) if !frames.is_empty() => {
                                         log_line(&format!("overlay video: {} frames @ {fps}", frames.len()));
@@ -2404,7 +2404,7 @@ fn main() -> Result<()> {
                             .map(|c| (&c.0, &c.1, c.2))
                             != Some((&key.0, &key.1, key.2));
                         if fresh {
-                            let cache = dir.join("frames");
+                            let cache = dir.join("frames-video");
                             match extract_frames_ui(&mut l, &p, Path::new(&path), fps, cmd.crop.as_ref(), rotate, rotate, &cache, &dir) {
                                 Ok(frames) if !frames.is_empty() => {
                                     log_line(&format!("video: {} frames @ {fps}", frames.len()));
