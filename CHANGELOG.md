@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.3
+
+- **FPS numbers are real now.** The sampler had two sources of garbage:
+  - a startup fallback that estimated FPS from RTSS's own window (`frames / span`), which produced one-frame spikes like 1738 fps;
+  - background compositors with a visible window but no game, which outbid the actual game.
+- The sampler now only measures counters between two of our own samples (needs ≥ 5 frames and ≥ 0.4 s), clamps to a plausible 8–480 fps, ignores our own processes, and prefers the foreground app — falling back to the busiest app that has a **visible, non-minimised** window (enumerated via `EnumWindows`).
+- With nothing rendering it reports `--` and the history stays empty, instead of showing a made-up number.
+
 ## 0.3.2
 
 - **Themes moved out of the property column.** The Designer tab now has two views, `Design` and `Themes`, switched at the top of the page.

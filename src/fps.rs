@@ -87,40 +87,64 @@ fn fg_pid() -> u32 {
     }
 }
 
+use std::collections::HashSet;
+
+fn visible_pids() -> HashSet<u32> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible};
+
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != 0 {
+                let set = &mut *(lparam as *mut HashSet<u32>);
+                set.insert(pid);
+            }
+        }
+        1
+    }
+
+    let mut set: HashSet<u32> = HashSet::new();
+    unsafe {
+        EnumWindows(Some(cb), &mut set as *mut _ as LPARAM);
+    }
+    set
+}
+
 impl State {
     pub fn new() -> Self {
         Self { prev: HashMap::new() }
     }
 
-    /// Current FPS of the app the user is looking at (or the busiest one).
+    /// FPS of the app in front of the user, measured from frame-counter deltas.
+    /// Returns None until two samples exist, and when nothing is rendering.
     pub fn sample(&mut self) -> Option<Sample> {
         let entries = read_entries()?;
         let now = Instant::now();
         let fg = fg_pid();
-        let mut best: Option<(f64, String, bool)> = None;
+        let visible = visible_pids();
+        let mut best: Option<(f64, String, u8)> = None;
         let mut next_prev = HashMap::new();
 
         for e in &entries {
-            let fps = match self.prev.get(&e.pid) {
-                Some((pf, at)) => {
-                    let dt = now.duration_since(*at).as_secs_f64();
-                    if dt >= 0.10 {
-                        let df = e.frames.saturating_sub(*pf) as f64;
-                        df / dt
-                    } else {
-                        continue;
-                    }
-                }
-                None => {
-                    let span = e.time1.saturating_sub(e.time0) as f64;
-                    if span > 0.0 {
-                        e.frames as f64 * 1000.0 / span
-                    } else {
-                        0.0
-                    }
-                }
-            };
             next_prev.insert(e.pid, (e.frames, now));
+
+            let Some((pframes, at)) = self.prev.get(&e.pid) else {
+                continue;
+            };
+            let dt = now.duration_since(*at).as_secs_f64();
+            if dt < 0.4 {
+                continue;
+            }
+            let df = e.frames.wrapping_sub(*pframes) as f64;
+            if df < 5.0 {
+                continue;
+            }
+            let fps = df / dt;
+            if !(8.0..=480.0).contains(&fps) {
+                continue;
+            }
             let base = e
                 .name
                 .rsplit(['\\', '/'])
@@ -130,19 +154,24 @@ impl State {
             if base.eq_ignore_ascii_case("lovi-gui.exe") || base.eq_ignore_ascii_case("lovi-rust.exe") {
                 continue;
             }
-            if !fps.is_finite() || fps < 5.0 || fps > 2000.0 {
+            let fg_ok = e.pid == fg;
+            let vis_ok = visible.contains(&e.pid);
+            if !fg_ok && !vis_ok {
                 continue;
             }
-            let is_fg = e.pid == fg;
+            let prio = if fg_ok { 2u8 } else { 1u8 };
             let better = match &best {
                 None => true,
-                Some((bf, _, bfg)) => (is_fg && !*bfg) || (is_fg == *bfg && fps > *bf),
+                Some((bfps, _, bprio)) => prio > *bprio || (prio == *bprio && fps > *bfps),
             };
             if better {
-                best = Some((fps, base, is_fg));
+                best = Some((fps, base, prio));
             }
         }
         self.prev = next_prev;
-        best.map(|(fps, name, _)| Sample { name, fps })
+        best.map(|(fps, name, _)| Sample {
+            fps: (fps * 10.0).round() / 10.0,
+            name,
+        })
     }
 }
