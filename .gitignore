@@ -34,10 +34,11 @@ strips.png
 test*.jpg
 
 # ---- user themes stay private; only built-ins are published ----
-/themes/custom.json
-/themes/custom2.json
-/themes/newww.json
-/themes/momomo.json
+/themes/*
+!/themes/paper.json
+!/themes/midnight.json
+!/themes/neon.json
+!/themes/minimal.json
 
 # ---- editors / OS ----
 .vscode/

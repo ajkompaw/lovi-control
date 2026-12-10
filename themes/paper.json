@@ -1,0 +1,27 @@
+{
+  "bg": "#F7F5F0",
+  "scrim": 0.0,
+  "widgets": [
+    { "type": "clock", "x": 28, "y": 36, "w": 424, "h": 116, "size": 92, "format": "%H:%M", "color": "#15181B" },
+    { "type": "date", "x": 30, "y": 154, "w": 400, "h": 24, "size": 15, "format": "%A %d %B", "color": "#6E6A62" },
+
+    { "type": "rect", "x": 28, "y": 196, "w": 424, "h": 1, "color": "#E1DCD3" },
+
+    { "type": "text", "x": 28, "y": 222, "w": 120, "h": 18, "size": 12, "text": "CPU", "color": "#6E6A62" },
+    { "type": "metric", "x": 388, "y": 214, "w": 60, "h": 30, "size": 22, "metric": "cpu", "color": "#15181B", "font": "consola" },
+    { "type": "bar", "x": 28, "y": 252, "w": 424, "h": 4, "metric": "cpu", "color": "#2E7D5B", "bg": "#E4E0D8", "radius": 2 },
+
+    { "type": "text", "x": 28, "y": 286, "w": 120, "h": 18, "size": 12, "text": "GPU", "color": "#6E6A62" },
+    { "type": "metric", "x": 388, "y": 278, "w": 60, "h": 30, "size": 22, "metric": "gpu", "color": "#15181B", "font": "consola" },
+    { "type": "bar", "x": 28, "y": 316, "w": 424, "h": 4, "metric": "gpu", "color": "#15181B", "bg": "#E4E0D8", "radius": 2 },
+
+    { "type": "text", "x": 28, "y": 350, "w": 120, "h": 18, "size": 12, "text": "MEMORY", "color": "#6E6A62" },
+    { "type": "metric", "x": 388, "y": 342, "w": 60, "h": 30, "size": 22, "metric": "ram_pct", "color": "#15181B", "font": "consola" },
+    { "type": "bar", "x": 28, "y": 380, "w": 424, "h": 4, "metric": "ram_pct", "color": "#15181B", "bg": "#E4E0D8", "radius": 2 },
+
+    { "type": "rect", "x": 28, "y": 408, "w": 424, "h": 1, "color": "#E1DCD3" },
+
+    { "type": "metric", "x": 28, "y": 424, "w": 220, "h": 20, "size": 11, "metric": "uptime", "color": "#8A857C", "font": "consola" },
+    { "type": "metric", "x": 384, "y": 424, "w": 68, "h": 20, "size": 11, "metric": "disk", "color": "#8A857C", "font": "consola" }
+  ]
+}

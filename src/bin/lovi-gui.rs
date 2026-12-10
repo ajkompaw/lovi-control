@@ -798,7 +798,7 @@ impl App {
                             .show_ui(ui, |ui| {
                                 let mut list = self.designer.theme_files.clone();
                                 if list.is_empty() {
-                                    list = vec!["midnight".into(), "neon".into(), "minimal".into()];
+                                    list = vec!["paper".into(), "midnight".into(), "neon".into(), "minimal".into()];
                                 }
                                 for t in &list {
                                     ui.selectable_value(&mut self.lcd_theme, t.clone(), t);
@@ -1213,7 +1213,7 @@ impl eframe::App for App {
                                 .selected_text(&self.theme)
                                 .width(150.0)
                                 .show_ui(ui, |ui| {
-                                    for t in ["midnight", "neon", "minimal"] {
+                                    for t in ["paper", "midnight", "neon", "minimal"] {
                                         ui.selectable_value(&mut self.theme, t.to_string(), t);
                                     }
                                 });
@@ -1696,7 +1696,7 @@ impl Designer {
                     }
                 }
             }
-            names.retain(|n| !matches!(n.as_str(), "midnight" | "neon" | "minimal"));
+            names.retain(|n| !matches!(n.as_str(), "paper" | "midnight" | "neon" | "minimal"));
             names.sort();
             for n in names {
                 let p = app_dir().join("themes").join(format!("{n}.json"));

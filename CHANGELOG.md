@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5
+
+- New built-in theme **`paper`**: a light, minimalist dashboard on a paper-white ground — huge clock, long date, three metric rows with hairline rules, mono figures and a single mint bar as the only accent. No gradients, no rings, no glow.
+- `paper` is selectable everywhere the built-ins are (LCD tab, Media tab, daemon `--theme paper`) and is hidden from the user-theme gallery, like the other built-ins.
+
 ## 0.3.4
 
 - **FPS reading corrected for RTSS's rolling window.** RTSS does not expose a cumulative frame counter: each entry holds `dwFrames` for the window `dwTime0..dwTime1` (~1 s), and the window then resets. The previous delta-based sampler therefore saw resets and reported garbage (20 fps for a 200 fps game).
