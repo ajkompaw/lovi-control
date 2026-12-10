@@ -1,0 +1,36 @@
+[package]
+name = "lovi-rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serialport = "4.7"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+imageproc = "0.25"
+ab_glyph = "0.2"
+sysinfo = "0.33"
+nvml-wrapper = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jpeg-encoder = "0.6"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Foundation", "Media_Control", "Media_Playback", "Media_Core", "Storage_Streams", "Win32_System_WinRT"] }
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
+rfd = "0.15"
+
+[[bin]]
+name = "lovi-rust"
+path = "src/main.rs"
+
+[[bin]]
+name = "lovi-gui"
+path = "src/bin/lovi-gui.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+

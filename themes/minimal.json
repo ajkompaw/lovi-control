@@ -1,0 +1,24 @@
+{
+  "bg": "#F2F5F7",
+  "widgets": [
+    { "type": "clock", "x": 24, "y": 20, "w": 440, "h": 114, "size": 96, "format": "%H:%M", "color": "#16202B", "bold": true },
+    { "type": "date", "x": 26, "y": 134, "w": 400, "h": 32, "size": 24, "format": "%A, %d %B %Y", "color": "#6B7785" },
+    { "type": "rect", "x": 24, "y": 180, "w": 432, "h": 1, "color": "#D8E0E8" },
+
+    { "type": "text", "x": 24, "y": 202, "w": 180, "h": 32, "text": "Processor", "size": 24, "color": "#6B7785" },
+    { "type": "metric", "x": 300, "y": 196, "w": 156, "h": 40, "metric": "cpu", "size": 30, "color": "#16202B" },
+    { "type": "bar", "x": 24, "y": 240, "w": 432, "h": 10, "radius": 5, "metric": "cpu", "color": "#2E7DFF", "bg": "#D8E0E8" },
+
+    { "type": "text", "x": 24, "y": 270, "w": 180, "h": 32, "text": "Graphics", "size": 24, "color": "#6B7785" },
+    { "type": "metric", "x": 300, "y": 264, "w": 156, "h": 40, "metric": "gpu", "size": 30, "color": "#16202B" },
+    { "type": "bar", "x": 24, "y": 308, "w": 432, "h": 10, "radius": 5, "metric": "gpu", "color": "#2E7DFF", "bg": "#D8E0E8" },
+
+    { "type": "text", "x": 24, "y": 338, "w": 180, "h": 32, "text": "Memory", "size": 24, "color": "#6B7785" },
+    { "type": "metric", "x": 260, "y": 332, "w": 200, "h": 40, "metric": "ram", "size": 30, "color": "#16202B" },
+    { "type": "bar", "x": 24, "y": 376, "w": 432, "h": 10, "radius": 5, "metric": "ram_pct", "color": "#2E7DFF", "bg": "#D8E0E8" },
+
+    { "type": "text", "x": 24, "y": 406, "w": 180, "h": 32, "text": "Storage", "size": 24, "color": "#6B7785" },
+    { "type": "metric", "x": 260, "y": 400, "w": 200, "h": 40, "metric": "disk", "size": 30, "color": "#16202B" },
+    { "type": "bar", "x": 24, "y": 444, "w": 432, "h": 10, "radius": 5, "metric": "disk_pct", "color": "#2E7DFF", "bg": "#D8E0E8" }
+  ]
+}

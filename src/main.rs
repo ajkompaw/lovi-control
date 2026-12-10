@@ -1,0 +1,2229 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+// lovi-rust: native driver for LovingCool / TXW818 480x480 LCD.
+// Protocol confirmed against the vendor app + working Python client.
+
+mod smtc;
+mod fps;
+mod weather;
+
+use ab_glyph::{FontArc, PxScale};
+use anyhow::{anyhow, Context, Result};
+use image::{Rgb, RgbImage};
+use jpeg_encoder::{ColorType as JColor, Encoder as JpegEnc, SamplingFactor};
+use imageproc::{
+    drawing::{draw_filled_circle_mut, draw_filled_rect_mut, draw_text_mut},
+    rect::Rect,
+};
+use serde::Deserialize;
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, OpenOptions};
+use std::future::IntoFuture;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcCommand;
+use std::time::{Duration, Instant, SystemTime};
+
+const VID: u16 = 0x33c3;
+const PID: u16 = 0x7791;
+const W: u32 = 480;
+const H: u32 = 480;
+const BAUD: u32 = 2_000_000;
+
+const BG: Rgb<u8> = Rgb([10, 14, 20]);
+const PANEL: Rgb<u8> = Rgb([26, 34, 44]);
+const ACCENT: Rgb<u8> = Rgb([0, 226, 140]);
+const CYAN: Rgb<u8> = Rgb([34, 211, 238]);
+const MUTED: Rgb<u8> = Rgb([130, 145, 160]);
+const WHITE: Rgb<u8> = Rgb([235, 240, 245]);
+
+fn log_line(msg: &str) {
+    let path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("lovi.log")))
+        .unwrap_or_else(|| PathBuf::from("lovi.log"));
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{} {}", chrono::Local::now().format("%H:%M:%S"), msg);
+    }
+}
+
+/* ------------------------------- themes -------------------------------- */
+
+#[derive(Deserialize, Clone)]
+struct Config {
+    #[serde(default)]
+    bg: Option<String>,
+    #[serde(default)]
+    scrim: Option<f32>,
+    #[serde(default)]
+    widgets: Vec<Widget>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+struct Widget {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)] x: i32,
+    #[serde(default)] y: i32,
+    #[serde(default)] w: i32,
+    #[serde(default)] h: i32,
+    #[serde(default)] size: f32,
+    #[serde(default)] text: Option<String>,
+    #[serde(default)] metric: Option<String>,
+    #[serde(default)] color: Option<String>,
+    #[serde(default)] bg: Option<String>,
+    #[serde(default)] format: Option<String>,
+    #[serde(default)] path: Option<String>,
+    #[serde(default)] label: Option<String>,
+    #[serde(default)] thickness: Option<i32>,
+    #[serde(default)] max: Option<f64>,
+    #[serde(default)] font: Option<String>,
+    #[serde(default)] bold: Option<bool>,
+    #[serde(default)] italic: Option<bool>,
+    #[serde(default)] underline: Option<bool>,
+    #[serde(default)] opacity: Option<f32>,
+    #[serde(default)] title: Option<String>,
+    #[serde(default)] title_pos: Option<String>,
+    #[serde(default)] show_value: Option<bool>,
+    #[serde(default)] radius: Option<i32>,
+    #[serde(default)] label_color: Option<String>,
+    #[serde(default)] value_color: Option<String>,
+    #[serde(default)] label_size: Option<f32>,
+    #[serde(default)] value_size: Option<f32>,
+    #[serde(default)] gradient: Option<bool>,
+    #[serde(default)] gradient_color: Option<String>,
+    #[serde(default)] show_art: Option<bool>,
+    #[serde(default)] show_artist: Option<bool>,
+    #[serde(default)] show_progress: Option<bool>,
+    #[serde(default)] art_size: Option<i32>,
+#[serde(default)] days: Option<i32>,
+    #[serde(default)] show_graph: Option<bool>,
+}
+
+type Hist = HashMap<String, VecDeque<f64>>;
+type ImgCache = HashMap<String, RgbImage>;
+type Anim = HashMap<String, f32>;
+
+fn metric_label(m: &str) -> &'static str {
+    match m {
+        "cpu" => "CPU",
+        "cpu_temp" => "CPU TEMP",
+        "gpu" => "GPU",
+        "gpu_temp" => "GPU TEMP",
+        "ram" | "ram_pct" => "RAM",
+        "disk" | "disk_pct" => "DISK",
+        "uptime" => "UPTIME",
+        _ => "",
+    }
+}
+
+fn blend(dst: &mut RgbImage, src: &RgbImage, a: f32) {
+    let a = a.clamp(0.0, 1.0);
+    for (d, s) in dst.pixels_mut().zip(src.pixels()) {
+        for i in 0..3 {
+            d[i] = (d[i] as f32 * (1.0 - a) + s[i] as f32 * a) as u8;
+        }
+    }
+}
+fn parse_color(s: &Option<String>, fallback: Rgb<u8>) -> Rgb<u8> {
+    let Some(s) = s else { return fallback };
+    let h = s.trim_start_matches('#');
+    if h.len() != 6 {
+        return fallback;
+    }
+    let n = u32::from_str_radix(h, 16).unwrap_or(0);
+    Rgb([((n >> 16) & 0xFF) as u8, ((n >> 8) & 0xFF) as u8, (n & 0xFF) as u8])
+}
+
+fn load_config(path: &Path) -> Result<Config> {
+    let text = fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+fn resolve_theme(arg: Option<&String>) -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dirs = [exe_dir.join("themes"), PathBuf::from("themes")];
+    let pick = |name: &str| -> PathBuf {
+        for d in &dirs {
+            let p = d.join(format!("{name}.json"));
+            if p.exists() {
+                return p;
+            }
+        }
+        dirs[0].join(format!("{name}.json"))
+    };
+    match arg {
+        Some(a) if a.contains('/') || a.contains('\\') || a.ends_with(".json") => PathBuf::from(a),
+        Some(a) => pick(a),
+        None => {
+            let p = pick("midnight");
+            if p.exists() { p } else { pick("default") }
+        }
+    }
+}
+
+/* ---------------------------- command channel --------------------------- */
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+struct Crop {
+    x: u32,
+    y: u32,
+    size: u32,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+struct Command {
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    theme: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    crop: Option<Crop>,
+    #[serde(default)]
+    fps: Option<u32>,
+    #[serde(default)]
+    rotate: Option<u32>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    video: Option<bool>,
+}
+
+impl Default for Command {
+    fn default() -> Self {
+        Self {
+            mode: "dashboard".into(),
+            theme: Some("midnight".into()),
+            path: None,
+            crop: None,
+            fps: Some(20),
+            rotate: None,
+                    format: None,
+            video: None,
+        }
+    }
+}
+
+fn app_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn poll_command(path: &Path, stamp: &mut Option<SystemTime>, cmd: &mut Command) -> bool {
+    let Some(meta) = fs::metadata(path).ok() else { return false };
+    let Some(st) = meta.modified().ok() else { return false };
+    if Some(st) == *stamp {
+        return false;
+    }
+    *stamp = Some(st);
+    if let Ok(text) = fs::read_to_string(path) {
+        if let Ok(c) = serde_json::from_str::<Command>(&text) {
+            *cmd = c;
+            return true;
+        }
+    }
+    false
+}
+
+fn write_status(dir: &Path, mode: &str, fps: f64, err: Option<&str>) {
+    let v = serde_json::json!({
+        "mode": mode,
+        "fps": (fps * 10.0).round() / 10.0,
+        "connected": err.is_none(),
+        "error": err,
+        "time": chrono::Local::now().to_rfc3339(),
+    });
+    let tmp = dir.join("status.tmp");
+    if fs::write(&tmp, v.to_string()).is_ok() {
+        let _ = fs::rename(&tmp, dir.join("status.json"));
+    }
+}
+
+fn square_fit(img: &RgbImage, crop: Option<&Crop>) -> RgbImage {
+    use image::imageops::{crop_imm, overlay, resize, FilterType};
+    match crop {
+        Some(c) => {
+            let x = c.x.min(img.width().saturating_sub(1));
+            let y = c.y.min(img.height().saturating_sub(1));
+            let s = c.size.min(img.width() - x).min(img.height() - y).max(1);
+            let sub = crop_imm(img, x, y, s, s).to_image();
+            resize(&sub, W, H, FilterType::Lanczos3)
+        }
+        None => {
+            let scale = (W as f64 / img.width() as f64).min(H as f64 / img.height() as f64);
+            let w = ((img.width() as f64 * scale).round() as u32).max(1);
+            let h = ((img.height() as f64 * scale).round() as u32).max(1);
+            let scaled = resize(img, w, h, FilterType::Lanczos3);
+            let mut out = RgbImage::from_pixel(W, H, Rgb([0, 0, 0]));
+            overlay(&mut out, &scaled, ((W - w) / 2) as i64, ((H - h) / 2) as i64);
+            out
+        }
+    }
+}
+
+fn apply_rotation(img: RgbImage, deg: u32) -> RgbImage {
+    match deg % 360 {
+        90 => image::imageops::rotate90(&img),
+        180 => image::imageops::rotate180(&img),
+        270 => image::imageops::rotate270(&img),
+        _ => img,
+    }
+}
+
+/* ------------------------------- link ---------------------------------- */
+
+struct Link {
+    port: Box<dyn serialport::SerialPort>,
+    wrapped: bool,
+    live: bool,
+}
+
+fn find_port() -> Option<String> {
+    for p in serialport::available_ports().ok()? {
+        if let serialport::SerialPortType::UsbPort(info) = p.port_type {
+            if info.vid == VID && info.pid == PID {
+                return Some(p.port_name);
+            }
+        }
+    }
+    None
+}
+
+impl Link {
+    fn open() -> Result<Self> {
+        let name = find_port().ok_or_else(|| anyhow!("LCD not found (33C3:7791)"))?;
+        let mut port = serialport::new(&name, BAUD)
+            .timeout(Duration::from_millis(60))
+            .open()
+            .with_context(|| format!("opening {name} (another app may hold it)"))?;
+        let _ = port.write_data_terminal_ready(true);
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = port.clear(serialport::ClearBuffer::Input);
+        Ok(Self { port, wrapped: false, live: false })
+    }
+
+    fn cmd_frame(key: u8, payload: &[u8]) -> Vec<u8> {
+        let total = payload.len() + 7;
+        let mut f = vec![0x55, 0xAA, (total & 0xFF) as u8, (total >> 8) as u8, key];
+        f.extend_from_slice(payload);
+        let sum: u32 = f.iter().map(|b| *b as u32).sum();
+        f.push((sum & 0xFF) as u8);
+        f.push(((sum >> 8) & 0xFF) as u8);
+        f
+    }
+
+    fn read_response(&mut self) -> Option<Vec<u8>> {
+        std::thread::sleep(Duration::from_millis(220));
+        let mut buf = vec![0u8; 8192];
+        let mut out = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1200) {
+            match self.port.read(&mut buf) {
+                Ok(n) if n > 0 => {
+                    out.extend_from_slice(&buf[..n]);
+                    if out.len() >= 5 {
+                        let need = (out[2] as usize) | ((out[3] as usize) << 8);
+                        if need > 0 && out.len() >= need {
+                            return Some(out[..need].to_vec());
+                        }
+                    }
+                }
+                _ => {
+                    if !out.is_empty() { break; }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        if out.is_empty() { None } else { Some(out) }
+    }
+
+    fn send_cmd(&mut self, key: u8, payload: &[u8], expect: bool) -> Result<Option<serde_json::Value>> {
+        let f = Self::cmd_frame(key, payload);
+        self.port.write_all(&f)?;
+        self.port.flush()?;
+        if !expect { return Ok(None); }
+        let raw = self.read_response().ok_or_else(|| anyhow!("no response to 0x{key:02X}"))?;
+        if raw.len() < 8 { return Ok(None); }
+        Ok(serde_json::from_slice(&raw[5..raw.len() - 2]).ok())
+    }
+
+    fn info(&mut self) -> Result<serde_json::Value> {
+        let resp = self.send_cmd(0x06, &[], true)?.unwrap_or_default();
+        Ok(resp.get("data").cloned().unwrap_or(resp))
+    }
+
+    fn start_live(&mut self) -> Result<()> {
+        if !self.live {
+            self.send_cmd(0x11, &[], false)?;
+            self.live = true;
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self) {
+        let _ = self.port.write_all(&[0xFF, 0xD9, 0xFF, 0xD9]);
+        let _ = self.port.write_all(&[0x00, 0x00, 0x00, 0x00]);
+        let _ = self.port.flush();
+    }
+
+    fn keepalive(&mut self) {
+        let f = Self::cmd_frame(0x11, &[]);
+        let _ = self.port.write_all(&f);
+        let _ = self.port.flush();
+    }
+
+    fn send_jpeg(&mut self, jpeg: &[u8]) -> Result<()> {
+        self.start_live()?;
+        let mut buf = Vec::with_capacity(jpeg.len() + 8);
+        if self.wrapped {
+            buf.extend_from_slice(&(jpeg.len() as u32).to_le_bytes());
+            buf.extend_from_slice(jpeg);
+            let sum: u32 = buf.iter().map(|b| *b as u32).sum();
+            buf.push((sum & 0xFF) as u8);
+            buf.push(((sum >> 8) & 0xFF) as u8);
+        } else {
+            buf.extend_from_slice(jpeg);
+        }
+        for slab in buf.chunks(16 * 1024) {
+            self.port.write_all(slab)?;
+        }
+        self.port.flush()?;
+        Ok(())
+    }
+}
+
+/* ------------------------------ sensors -------------------------------- */
+
+// MSI Afterburner publishes CPU/GPU sensors in the "MAHMSharedMemory" section.
+// Entry layout: 5 x 260-byte strings, then a float at +1300.
+fn abr_cpu_temp() -> Option<u32> {
+    use std::ffi::c_void;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Memory::{MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ};
+
+    unsafe {
+        let name: Vec<u16> = "MAHMSharedMemory\0".encode_utf16().collect();
+        let h = OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr());
+        if h.is_null() {
+            return None;
+        }
+        let view = MapViewOfFile(h, FILE_MAP_READ, 0, 0, 65536);
+        if view.Value.is_null() {
+            CloseHandle(h);
+            return None;
+        }
+        let p = view.Value as *const u8;
+        let data = std::slice::from_raw_parts(p, 65536);
+        let mut found = None;
+        let mut i = 0usize;
+        while i + 1304 < data.len() {
+            if &data[i..i + 3] == b"CPU" {
+                let ne = data[i..i + 64].iter().position(|&b| b == 0).unwrap_or(64);
+                let nm = String::from_utf8_lossy(&data[i..i + ne]);
+                let ue = data[i + 260..i + 268].iter().position(|&b| b == 0).unwrap_or(8);
+                let unit = String::from_utf8_lossy(&data[i + 260..i + 260 + ue]);
+                let val = f32::from_le_bytes([data[i + 1300], data[i + 1301], data[i + 1302], data[i + 1303]]);
+                if nm.contains("temperature") && unit.contains('C') && val > 5.0 && val < 130.0 {
+                    found = Some(val.round() as u32);
+                    break;
+                }
+            }
+            i += 1;
+        }
+        UnmapViewOfFile(view);
+        CloseHandle(h);
+        found
+    }
+}
+
+#[derive(Default)]
+struct Stats {
+    cpu: f32,
+    cpu_temp: Option<u32>,
+    gpu: Option<u32>,
+    gpu_temp: Option<u32>,
+    mem_used: f64,
+    mem_total: f64,
+    disk_free: f64,
+    disk_total: f64,
+    uptime_s: u64,
+}
+
+struct Sensors {
+    sys: sysinfo::System,
+    nvml: Option<nvml_wrapper::Nvml>,
+}
+
+impl Sensors {
+    fn new() -> Self {
+        use sysinfo::System;
+        let mut sys = System::new();
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+        sys.refresh_cpu_usage();
+        Self { sys, nvml: nvml_wrapper::Nvml::init().ok() }
+    }
+
+    fn read(&mut self) -> Stats {
+        use sysinfo::{Disks, System};
+        self.sys.refresh_cpu_usage();
+        self.sys.refresh_memory();
+        let mut st = Stats {
+            cpu: self.sys.global_cpu_usage(),
+            cpu_temp: abr_cpu_temp(),
+            mem_used: self.sys.used_memory() as f64 / 1_073_741_824.0,
+            mem_total: self.sys.total_memory() as f64 / 1_073_741_824.0,
+            uptime_s: System::uptime(),
+            ..Default::default()
+        };
+        if let Some(nvml) = &self.nvml {
+            if let Ok(dev) = nvml.device_by_index(0) {
+                if let Ok(u) = dev.utilization_rates() { st.gpu = Some(u.gpu); }
+                if let Ok(t) = dev.temperature(nvml_wrapper::enum_wrappers::device::TemperatureSensor::Gpu) {
+                    st.gpu_temp = Some(t);
+                }
+            }
+        }
+        let disks = Disks::new_with_refreshed_list();
+        for d in disks.list() {
+            if d.mount_point().to_string_lossy().to_uppercase().starts_with("C:") {
+                st.disk_free = d.available_space() as f64 / 1_073_741_824.0;
+                st.disk_total = d.total_space() as f64 / 1_073_741_824.0;
+            }
+        }
+        st
+    }
+}
+
+fn metric(st: &Stats, name: &str) -> (String, f64) {
+    let ram_pct = if st.mem_total > 0.0 { st.mem_used / st.mem_total * 100.0 } else { 0.0 };
+    let disk_pct = if st.disk_total > 0.0 { (1.0 - st.disk_free / st.disk_total) * 100.0 } else { 0.0 };
+    match name {
+        "cpu" => (format!("{:.0} %", st.cpu), st.cpu as f64),
+        "cpu_temp" => match st.cpu_temp {
+            Some(t) => (format!("{t} C"), t as f64),
+            None => ("--".into(), 0.0),
+        },
+        "gpu" => match st.gpu {
+            Some(g) => (format!("{g} %"), g as f64),
+            None => ("--".into(), 0.0),
+        },
+        "gpu_temp" => match st.gpu_temp {
+            Some(t) => (format!("{t} C"), t as f64),
+            None => ("--".into(), 0.0),
+        },
+        "ram" => (format!("{:.1} / {:.1} GB", st.mem_used, st.mem_total), ram_pct),
+        "ram_pct" => (format!("{ram_pct:.0} %"), ram_pct),
+        "disk" => (format!("{:.0} GB free", st.disk_free), disk_pct),
+        "disk_pct" => (format!("{disk_pct:.0} %"), disk_pct),
+        "uptime" => (format!("up {}h {}m", st.uptime_s / 3600, (st.uptime_s % 3600) / 60), 0.0),
+        _ => ("?".into(), 0.0),
+    }
+}
+
+/* ------------------------------ render --------------------------------- */
+
+struct Painter {
+    fonts: std::cell::RefCell<HashMap<String, FontArc>>,
+}
+
+impl Painter {
+    fn new() -> Result<Self> {
+        Ok(Self { fonts: std::cell::RefCell::new(HashMap::new()) })
+    }
+
+    fn load_file(&self, key: &str, path: &std::path::Path) -> Option<FontArc> {
+        if let Some(f) = self.fonts.borrow().get(key) {
+            return Some(f.clone());
+        }
+        let data = fs::read(path).ok()?;
+        let f = FontArc::try_from_vec(data).ok()?;
+        self.fonts.borrow_mut().insert(key.to_string(), f.clone());
+        Some(f)
+    }
+
+    fn font(&self, fam: &Option<String>, bold: Option<bool>, italic: Option<bool>) -> FontArc {
+        let spec = fam.clone().unwrap_or_default();
+        let bold = bold.unwrap_or(false);
+        let italic = italic.unwrap_or(false);
+        let key = format!("{spec}|{bold}|{italic}");
+        if let Some(f) = self.fonts.borrow().get(&key) {
+            return f.clone();
+        }
+        let base: std::path::PathBuf = if spec.contains('\\') {
+            std::path::PathBuf::from(&spec)
+        } else {
+            let name = if spec.trim().is_empty() { "segoeui" } else { spec.as_str() };
+            std::path::PathBuf::from(format!(r"C:\Windows\Fonts\{name}.ttf"))
+        };
+        let stem = base
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "segoeui".into());
+        let dir = base
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\Fonts"));
+        let variants: Vec<String> = if bold && italic {
+            vec![format!("{stem}bi"), format!("{stem}z"), format!("{stem}bd"), format!("{stem}b")]
+        } else if bold {
+            vec![format!("{stem}bd"), format!("{stem}b")]
+        } else if italic {
+            vec![format!("{stem}i"), format!("{stem}z")]
+        } else {
+            vec![]
+        };
+        let mut chosen = base.clone();
+        for v in variants {
+            let p = dir.join(format!("{v}.ttf"));
+            if p.exists() {
+                chosen = p;
+                break;
+            }
+        }
+        if let Some(f) = self.load_file(&key, &chosen) {
+            return f;
+        }
+        if let Some(f) = self.load_file("__fallback", std::path::Path::new(r"C:\Windows\Fonts\segoeui.ttf")) {
+            return f;
+        }
+        let data = fs::read(r"C:\Windows\Fonts\arial.ttf").unwrap_or_default();
+        FontArc::try_from_vec(data).expect("no usable font")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &self,
+        img: &mut RgbImage,
+        size: f32,
+        x: i32,
+        y: i32,
+        s: &str,
+        c: Rgb<u8>,
+        fam: &Option<String>,
+        bold: Option<bool>,
+        italic: Option<bool>,
+        underline: Option<bool>,
+    ) {
+        let f = self.font(fam, bold, italic);
+        draw_text_mut(img, c, x, y, PxScale::from(size), &f, s);
+        if underline.unwrap_or(false) {
+            let wpx = (s.chars().count() as f32 * size * 0.52) as i32;
+            let yy = y + (size * 1.15) as i32;
+            imageproc::drawing::draw_line_segment_mut(
+                img,
+                (x as f32, yy as f32),
+                ((x + wpx) as f32, yy as f32),
+                c,
+            );
+        }
+    }
+}
+
+fn color_alpha(s: &Option<String>) -> f32 {
+    if let Some(v) = s {
+        let h = v.trim_start_matches('#');
+        if h.len() == 8 {
+            if let Ok(n) = u32::from_str_radix(&h[6..8], 16) {
+                return n as f32 / 255.0;
+            }
+        }
+    }
+    1.0
+}
+fn lerp_rgb(a: Rgb<u8>, b: Rgb<u8>, t: f32) -> Rgb<u8> {
+    let t = t.clamp(0.0, 1.0);
+    Rgb([
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t) as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t) as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t) as u8,
+    ])
+}
+
+fn arc_band(
+    img: &mut RgbImage,
+    cx: i32,
+    cy: i32,
+    r: i32,
+    th: i32,
+    start: f32,
+    sweep: f32,
+    c1: Rgb<u8>,
+    c2: Rgb<u8>,
+    gradient: bool,
+    round_cap: bool,
+) {
+    let steps = ((sweep.abs() * (r as f32 + th as f32).max(8.0) / 10.0) as i32).max(360);
+    let half = th as f32 / 2.0;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let a = (start + sweep * t).to_radians();
+        let (sn, cs) = (a.sin(), a.cos());
+        let col = if gradient { lerp_rgb(c1, c2, t) } else { c1 };
+        let mut k = -half;
+        while k <= half {
+            let rr = r as f32 + k;
+            let x = cx as f32 + rr * cs;
+            let y = cy as f32 + rr * sn;
+            if x >= 0.0 && y >= 0.0 && (x as i32) < W as i32 && (y as i32) < H as i32 {
+                img.put_pixel(x as u32, y as u32, col);
+            }
+            k += 0.4;
+        }
+    }
+    if round_cap && half >= 1.0 {
+        let a0 = start.to_radians();
+        let a1 = (start + sweep).to_radians();
+        let c_start = if gradient { c1 } else { c1 };
+        let c_end = if gradient { c2 } else { c1 };
+        draw_filled_circle_mut(img, ((cx as f32 + r as f32 * a0.cos()) as i32, (cy as f32 + r as f32 * a0.sin()) as i32), half as i32, c_start);
+        draw_filled_circle_mut(img, ((cx as f32 + r as f32 * a1.cos()) as i32, (cy as f32 + r as f32 * a1.sin()) as i32), half as i32, c_end);
+    }
+}
+fn rounded_bar(
+    img: &mut RgbImage,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    r: i32,
+    fill_w: i32,
+    track: Rgb<u8>,
+    c1: Rgb<u8>,
+    c2: Rgb<u8>,
+    gradient: bool,
+) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let r = r.max(0).min(w / 2).min(h / 2);
+    for j in 0..h {
+        for i in 0..w {
+            let dx = if i < r { r - i } else if i >= w - r { i - (w - r - 1) } else { 0 };
+            let dy = if j < r { r - j } else if j >= h - r { j - (h - r - 1) } else { 0 };
+            if dx * dx + dy * dy > r * r {
+                continue;
+            }
+            let px = x + i;
+            let py = y + j;
+            if px < 0 || py < 0 || px >= W as i32 || py >= H as i32 {
+                continue;
+            }
+            let col = if i < fill_w {
+                if gradient && fill_w > 1 {
+                    lerp_rgb(c1, c2, i as f32 / (fill_w - 1) as f32)
+                } else {
+                    c1
+                }
+            } else {
+                track
+            };
+            img.put_pixel(px as u32, py as u32, col);
+        }
+    }
+}
+
+fn rounded_rect(img: &mut RgbImage, x: i32, y: i32, w: i32, h: i32, r: i32, c: Rgb<u8>) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let r = r.max(0).min((w - 1) / 2).min((h - 1) / 2);
+    if r <= 0 {
+        draw_filled_rect_mut(img, Rect::at(x, y).of_size(w as u32, h as u32), c);
+        return;
+    }
+    draw_filled_rect_mut(img, Rect::at(x + r, y).of_size((w - 2 * r) as u32, h as u32), c);
+    draw_filled_rect_mut(img, Rect::at(x, y + r).of_size(w as u32, (h - 2 * r) as u32), c);
+    for (cx, cy) in [
+        (x + r, y + r),
+        (x + w - r - 1, y + r),
+        (x + r, y + h - r - 1),
+        (x + w - r - 1, y + h - r - 1),
+    ] {
+        draw_filled_circle_mut(img, (cx, cy), r, c);
+    }
+}
+
+fn fit_size(s: &str, size: f32, w: i32) -> f32 {
+    if s.is_empty() || w <= 4 {
+        return size;
+    }
+    let est = s.chars().count() as f32 * size * 0.52;
+    if est > w as f32 {
+        (size * w as f32 / est).max(6.0)
+    } else {
+        size
+    }
+}
+
+fn text_w(p: &Painter, size: f32, s: &str, fam: &Option<String>, b: Option<bool>, i: Option<bool>) -> i32 {
+    let f = p.font(fam, b, i);
+    imageproc::drawing::text_size(PxScale::from(size), &f, s).0 as i32
+}
+
+/* --------------------------- now playing ------------------------------- */
+
+struct NowPlaying {
+    key: String,
+    track: Option<smtc::Track>,
+    art: Option<RgbImage>,
+    last: Instant,
+}
+
+impl Default for NowPlaying {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            track: None,
+            art: None,
+            last: Instant::now() - Duration::from_secs(5),
+        }
+    }
+}
+
+impl NowPlaying {
+    /// Pull the current media session at most once a second and publish it for the GUI.
+    fn poll_if_due(&mut self, dir: &Path) {
+        if self.last.elapsed() < Duration::from_millis(900) {
+            return;
+        }
+        self.last = Instant::now();
+        let t = smtc::fetch();
+        let key = match &t {
+            Some(t) if t.has_meta() => t.key(),
+            _ => String::new(),
+        };
+        if key != self.key {
+            self.key = key;
+            self.art = None;
+            if let Some(t) = &t {
+                if let Some(b) = &t.art {
+                    let _ = fs::write(dir.join("np-art.png"), b);
+                    self.art = image::load_from_memory(b).ok().map(|i| i.to_rgb8());
+                }
+                if t.has_meta() {
+                    log_line(&format!("now playing: {} - {}", t.artist, t.title));
+                } else {
+                    log_line("now playing: stopped");
+                }
+            }
+        }
+        let json = match &t {
+            Some(t) if t.has_meta() => serde_json::json!({
+                "title": t.title,
+                "artist": t.artist,
+                "album": t.album,
+                "playing": t.playing,
+                "pos": t.pos,
+                "len": t.len,
+                "art": self.art.is_some(),
+            }),
+            _ => serde_json::json!({
+                "title": "", "artist": "", "album": "",
+                "playing": false, "pos": 0.0, "len": 0.0, "art": false,
+            }),
+        };
+        let _ = fs::write(dir.join("nowplaying.json"), json.to_string());
+        self.track = t;
+    }
+}
+
+fn mmss(s: f64) -> String {
+    let v = s.max(0.0) as u64;
+    format!("{}:{:02}", v / 60, v % 60)
+}
+
+/// Shorten a string until it fits `maxw` pixels, appending an ellipsis.
+fn fit_text(
+    p: &Painter,
+    size: f32,
+    s: &str,
+    maxw: i32,
+    fam: &Option<String>,
+    b: Option<bool>,
+    i: Option<bool>,
+) -> String {
+    if maxw <= 6 || s.is_empty() {
+        return String::new();
+    }
+    if text_w(p, size, s, fam, b, i) <= maxw {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for ch in s.chars() {
+        let trial = format!("{out}{ch}\u{2026}");
+        if text_w(p, size, &trial, fam, b, i) > maxw {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{out}\u{2026}")
+    }
+}
+
+/// Scale-to-fill + centre-crop, so cover art always fills the square without distortion.
+fn cover_fit(src: &RgbImage, w: u32, h: u32) -> RgbImage {
+    let (sw, sh) = (src.width().max(1), src.height().max(1));
+    let scale = (w as f32 / sw as f32).max(h as f32 / sh as f32);
+    let nw = ((sw as f32 * scale).round() as u32).max(1);
+    let nh = ((sh as f32 * scale).round() as u32).max(1);
+    let resized = image::imageops::resize(src, nw, nh, image::imageops::FilterType::Lanczos3);
+    let x = nw.saturating_sub(w) / 2;
+    let y = nh.saturating_sub(h) / 2;
+    image::imageops::crop_imm(&resized, x, y, w, h).to_image()
+}
+
+struct FpsView {
+    now: Option<fps::Sample>,
+    hist: VecDeque<f64>,
+    state: fps::State,
+    last: Instant,
+    last_good: Instant,
+}
+
+impl Default for FpsView {
+    fn default() -> Self {
+        Self {
+            now: None,
+            hist: VecDeque::new(),
+            state: fps::State::new(),
+            last: Instant::now() - Duration::from_secs(5),
+            last_good: Instant::now() - Duration::from_secs(30),
+        }
+    }
+}
+
+impl FpsView {
+    fn poll(&mut self, dir: &Path) {
+        if self.last.elapsed() < Duration::from_millis(400) {
+            return;
+        }
+        self.last = Instant::now();
+        if let Some(s) = self.state.sample() {
+            self.hist.push_back(s.fps);
+            while self.hist.len() > 120 {
+                self.hist.pop_front();
+            }
+            let v = serde_json::json!({
+                "name": s.name,
+                "fps": s.fps,
+                "hist": self.hist.iter().map(|x| (x * 10.0).round() / 10.0).collect::<Vec<_>>(),
+            });
+            let _ = fs::write(dir.join("fps.json"), v.to_string());
+            self.now = Some(s);
+            self.last_good = Instant::now();
+        } else if self.last_good.elapsed() > Duration::from_secs(3) {
+            self.now = None;
+            let v = serde_json::json!({ "name": "", "fps": 0.0, "hist": self.hist.iter().map(|x| (x * 10.0).round() / 10.0).collect::<Vec<_>>() });
+            let _ = fs::write(dir.join("fps.json"), v.to_string());
+        }
+    }
+}
+
+fn cloud_shape(img: &mut RgbImage, cx: i32, cy: i32, w: i32, c: Rgb<u8>) {
+    if w < 8 {
+        return;
+    }
+    let r = (w as f32 * 0.21) as i32;
+    let by = cy + (w as f32 * 0.05) as i32;
+    draw_filled_circle_mut(img, (cx - r, by), r, c);
+    draw_filled_circle_mut(img, (cx + r, by), r, c);
+    draw_filled_circle_mut(img, (cx, by - r / 2), r + r / 3, c);
+    draw_filled_rect_mut(img, Rect::at(cx - r, by).of_size((2 * r) as u32, (r + 1) as u32), c);
+}
+
+fn sun_shape(img: &mut RgbImage, cx: i32, cy: i32, s: i32, c: Rgb<u8>) {
+    draw_filled_circle_mut(img, (cx, cy), (s as f32 * 0.28) as i32, c);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::PI / 4.0;
+        let r1 = s as f32 * 0.38;
+        let r2 = s as f32 * 0.50;
+        imageproc::drawing::draw_line_segment_mut(
+            img,
+            (cx as f32 + a.cos() * r1, cy as f32 + a.sin() * r1),
+            (cx as f32 + a.cos() * r2, cy as f32 + a.sin() * r2),
+            c,
+        );
+    }
+}
+
+fn moon_shape(img: &mut RgbImage, cx: i32, cy: i32, s: i32, c: Rgb<u8>) {
+    draw_filled_circle_mut(img, (cx, cy), (s as f32 * 0.24) as i32, c);
+    for (dx, dy, r) in [
+        (-s as f32 * 0.36, -s as f32 * 0.30, s / 16),
+        (s as f32 * 0.30, -s as f32 * 0.26, s / 22),
+        (s as f32 * 0.26, s as f32 * 0.32, s / 19),
+    ] {
+        draw_filled_circle_mut(img, (cx + dx as i32, cy + dy as i32), r.max(1), c);
+    }
+}
+
+fn wx_icon(img: &mut RgbImage, cx: i32, cy: i32, s: i32, code: i32, night: bool) {
+    let k = weather::kind(code);
+    let sunc = if night { Rgb([205, 216, 238]) } else { Rgb([255, 200, 61]) };
+    if night && k <= 2 {
+        moon_shape(img, cx, cy, s, sunc);
+        return;
+    }
+    let cloud = Rgb([201, 212, 224]);
+    let rain = Rgb([78, 168, 255]);
+    let snow = Rgb([232, 244, 255]);
+    let bolt = Rgb([255, 211, 78]);
+    match k {
+        0 => sun_shape(img, cx, cy, s, sunc),
+        1 => {
+            sun_shape(img, cx - s / 6, cy - s / 6, s * 3 / 4, sunc);
+            cloud_shape(img, cx + s / 8, cy + s / 5, s * 3 / 5, cloud);
+        }
+        2 => {
+            sun_shape(img, cx - s / 5, cy - s / 4, s / 2, sunc);
+            cloud_shape(img, cx + s / 10, cy + s / 6, s * 4 / 5, cloud);
+        }
+        3 => cloud_shape(img, cx, cy, s, cloud),
+        4 => {
+            cloud_shape(img, cx, cy - s / 8, s, cloud);
+            for i in 0..3 {
+                let y = cy + s / 4 + i * (s / 7);
+                imageproc::drawing::draw_line_segment_mut(
+                    img,
+                    ((cx - s / 3) as f32, y as f32),
+                    ((cx + s / 3) as f32, y as f32),
+                    Rgb([150, 165, 180]),
+                );
+            }
+        }
+        5 | 6 => {
+            cloud_shape(img, cx, cy - s / 8, s, cloud);
+            for i in 0..3 {
+                let x0 = cx - s / 4 + i * (s / 4);
+                let y0 = cy + s / 5;
+                imageproc::drawing::draw_line_segment_mut(
+                    img,
+                    (x0 as f32, y0 as f32),
+                    ((x0 - s / 14) as f32, (y0 + s / 6) as f32),
+                    rain,
+                );
+            }
+        }
+        7 => {
+            cloud_shape(img, cx, cy - s / 8, s, cloud);
+            for i in 0..3 {
+                draw_filled_circle_mut(img, (cx - s / 4 + i * (s / 4), cy + s / 4), (s / 18).max(2), snow);
+            }
+        }
+        _ => {
+            cloud_shape(img, cx, cy - s / 8, s, cloud);
+            let bx = cx;
+            let by = cy + s / 5;
+            let pts = vec![
+                imageproc::point::Point::new(bx, by - s * 18 / 100),
+                imageproc::point::Point::new(bx - s * 14 / 100, by + s * 10 / 100),
+                imageproc::point::Point::new(bx - s * 2 / 100, by + s * 10 / 100),
+                imageproc::point::Point::new(bx - s * 8 / 100, by + s * 28 / 100),
+                imageproc::point::Point::new(bx + s * 16 / 100, by - s * 4 / 100),
+                imageproc::point::Point::new(bx + s * 2 / 100, by - s * 4 / 100),
+            ];
+            imageproc::drawing::draw_polygon_mut(img, &pts, bolt);
+        }
+    }
+}
+
+fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, idx: usize, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView) {
+    let (x, y, ww, hh) = (w.x, w.y, w.w.max(8), w.h.max(8));
+    let size = if w.size > 0.0 { w.size } else { (hh as f32 * 0.72).max(8.0) };
+    let fam = &w.font;
+    let (b, i, u) = (w.bold, w.italic, w.underline);
+    match w.kind.as_str() {
+        "text" => {
+            let s = w.text.clone().unwrap_or_default();
+            let fs = fit_size(&s, size, ww);
+            p.text(img, fs, x, y, &s, parse_color(&w.color, WHITE), fam, b, i, u);
+        }
+        "clock" => {
+            let f = w.format.clone().unwrap_or_else(|| "%H:%M".into());
+            let s = chrono::Local::now().format(&f).to_string();
+            let fs = fit_size(&s, size, ww);
+            p.text(img, fs, x, y, &s, parse_color(&w.color, WHITE), fam, b, i, u);
+        }
+        "date" => {
+            let f = w.format.clone().unwrap_or_else(|| "%a %d %b".into());
+            let s = chrono::Local::now().format(&f).to_string();
+            let fs = fit_size(&s, size, ww);
+            p.text(img, fs, x, y, &s, parse_color(&w.color, MUTED), fam, b, i, u);
+        }
+        "metric" => {
+            let (val, _) = metric(st, w.metric.as_deref().unwrap_or("cpu"));
+            let fs = fit_size(&val, size, ww);
+            p.text(img, fs, x, y, &val, parse_color(&w.color, WHITE), fam, b, i, u);
+        }
+        "bar" => {
+            let (_, val) = metric(st, w.metric.as_deref().unwrap_or("cpu"));
+            let mx = w.max.unwrap_or(100.0);
+            let pct = if mx > 0.0 { (val / mx * 100.0).clamp(0.0, 100.0) } else { 0.0 };
+            let key = format!("{idx}:bar:{}", w.metric.clone().unwrap_or_default());
+            let target = pct as f32;
+            let cur = anim.entry(key).or_insert(target);
+            *cur += (target - *cur) * 0.28;
+            let pct = *cur as f64;
+            let rad = w.radius.unwrap_or(0);
+            let fill = (pct / 100.0 * ww as f64) as i32;
+            let c1 = parse_color(&w.color, ACCENT);
+            let c2 = parse_color(&w.gradient_color.clone().or_else(|| w.color.clone()), c1);
+            rounded_bar(
+                img,
+                x,
+                y,
+                ww,
+                hh,
+                rad,
+                fill,
+                parse_color(&w.bg, PANEL),
+                c1,
+                c2,
+                w.gradient.unwrap_or(false),
+            );
+        }
+        "rect" => {
+            rounded_rect(img, x, y, ww, hh, w.radius.unwrap_or(0), parse_color(&w.color, PANEL));
+        }
+        "ring" => {
+            let m = w.metric.as_deref().unwrap_or("cpu");
+            let (val, pct) = metric(st, m);
+            let key = format!("{idx}:ring:{m}");
+            let target = pct as f32;
+            let cur = anim.entry(key).or_insert(target);
+            *cur += (target - *cur) * 0.28;
+            let pct = *cur as f64;
+            let th = w.thickness.unwrap_or(12).max(2);
+            let r = (ww.min(hh) / 2 - th / 2).max(4);
+            let cx = x + ww / 2;
+            let cy = y + hh / 2;
+            let round = w.radius.unwrap_or(1) > 0;
+            let track = parse_color(&w.bg, PANEL);
+            arc_band(img, cx, cy, r, th, 135.0, 270.0, track, track, false, round);
+            if pct > 0.5 {
+                let c1 = parse_color(&w.color, ACCENT);
+                let c2 = parse_color(&w.gradient_color.clone().or_else(|| w.color.clone()), c1);
+                arc_band(
+                    img,
+                    cx,
+                    cy,
+                    r,
+                    th,
+                    135.0,
+                    270.0 * (pct as f32 / 100.0).min(1.0),
+                    c1,
+                    c2,
+                    w.gradient.unwrap_or(false),
+                    round,
+                );
+            }
+            let ts = fit_size(&val, w.value_size.unwrap_or((r as f32 * 0.45).max(9.0)), (r as f32 * 1.9) as i32);
+            let vcol = parse_color(&w.value_color.clone().or_else(|| w.color.clone()), WHITE);
+            let label = w
+                .label
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| metric_label(m).to_string());
+            let ls = w.label_size.unwrap_or((r as f32 * 0.22).max(8.0));
+            let lcol = parse_color(&w.label_color.clone().or_else(|| w.color.clone()), MUTED);
+            let vf = p.font(fam, b, i);
+            let (vw, _vh) = imageproc::drawing::text_size(PxScale::from(ts), &vf, &val);
+            let lf = p.font(fam, b, i);
+            let (lw, _lh) = imageproc::drawing::text_size(PxScale::from(ls), &lf, &label);
+            let gap = (ls * 0.18).max(2.0) as i32;
+            let block = ts as i32 + if label.is_empty() { 0 } else { gap + ls as i32 };
+            let top = cy - block / 2;
+            p.text(img, ts, cx - vw as i32 / 2, top, &val, vcol, fam, b, i, u);
+            if !label.is_empty() {
+                p.text(img, ls, cx - lw as i32 / 2, top + ts as i32 + gap, &label, lcol, fam, b, i, u);
+            }
+        }
+        "graph" => {
+            let m = w.metric.as_deref().unwrap_or("cpu");
+            let (val, pct) = metric(st, m);
+            draw_filled_rect_mut(img, Rect::at(x, y).of_size(ww as u32, hh as u32), parse_color(&w.bg, PANEL));
+            if let Some(d) = hist.get(m) {
+                let n = d.len();
+                if n > 1 {
+                    let c = parse_color(&w.color, ACCENT);
+                    let mut prev: Option<(f32, f32)> = None;
+                    for (i2, v) in d.iter().enumerate() {
+                        let px = x as f32 + (i2 as f32 / (n - 1) as f32) * (ww as f32 - 1.0);
+                        let py = y as f32 + hh as f32 - ((v / 100.0).clamp(0.0, 1.0) as f32) * (hh as f32 - 1.0);
+                        if let Some((ppx, ppy)) = prev {
+                            imageproc::drawing::draw_line_segment_mut(img, (ppx, ppy), (px, py), c);
+                        }
+                        prev = Some((px, py));
+                    }
+                }
+            }
+            let tpos = w.title_pos.clone().unwrap_or_else(|| "tl".into());
+            let title = w
+                .title
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| metric_label(m).to_string());
+            let tsz = w.label_size.unwrap_or((size * 0.62).max(8.0));
+            let tcol = parse_color(&w.label_color.clone().or_else(|| w.color.clone()), MUTED);
+            if tpos != "none" && !title.is_empty() {
+                let tw = text_w(p, tsz, &title, fam, b, i);
+                let tx = match tpos.as_str() {
+                    "tc" => x + ww / 2 - tw / 2,
+                    "tr" => x + ww - tw - 6,
+                    _ => x + 6,
+                };
+                let ty = if tpos.starts_with('b') { y + hh - tsz as i32 - 4 } else { y + 4 };
+                p.text(img, tsz, tx, ty, &title, tcol, fam, b, i, u);
+            }
+            if w.show_value.unwrap_or(true) {
+                let vs = format!("{:.0}%", pct);
+                let vsz = w.value_size.unwrap_or(tsz);
+                let vw = text_w(p, vsz, &vs, fam, b, i);
+                let vx = x + ww - vw - 6;
+                let vy = if tpos.starts_with('b') { y + 4 } else { y + hh - vsz as i32 - 4 };
+                let vcol = parse_color(&w.value_color.clone().or_else(|| w.color.clone()), WHITE);
+                p.text(img, vsz, vx, vy, &vs, vcol, fam, b, i, u);
+            }
+            let _ = val;
+        }
+        "fps" => {
+            let tcol = parse_color(&w.color, ACCENT);
+            let lcol = parse_color(&w.label_color.clone().or_else(|| w.color.clone()), MUTED);
+            let big = w.value_size.unwrap_or((hh as f32 * 0.52).max(14.0));
+            let shown = fx.now.as_ref().map(|s| s.fps);
+            let num = match shown {
+                Some(v) => format!("{v:.0}"),
+                None => "--".to_string(),
+            };
+            let nw = text_w(p, big, &num, fam, b, i);
+            let lsz = w.label_size.unwrap_or((big * 0.24).max(8.0));
+            let gsz = if w.show_graph.unwrap_or(true) && hh > 56 { (hh as f32 * 0.30).max(12.0) as i32 } else { 0 };
+            p.text(img, big, x + 4, y + 1, &num, tcol, fam, b, i, u);
+            p.text(img, lsz, x + 6 + nw, y + big as i32 - lsz as i32 - 2, "FPS", lcol, fam, b, i, None);
+            if let Some(s) = &fx.now {
+                let nm = fit_text(p, lsz * 0.92, &s.name, ww - 8, fam, b, i);
+                if !nm.is_empty() {
+                    p.text(img, lsz * 0.92, x + 4, y + big as i32 + 1, &nm, lcol, fam, b, i, Some(false));
+                }
+            }
+            if gsz > 0 && fx.hist.len() > 1 {
+                let top = y + hh - gsz;
+                let maxv = fx.hist.iter().cloned().fold(60.0f64, f64::max);
+                let n = fx.hist.len();
+                let mut prev: Option<(f32, f32)> = None;
+                for (i2, v) in fx.hist.iter().enumerate() {
+                    let px = x as f32 + (i2 as f32 / (n - 1) as f32) * (ww as f32 - 1.0);
+                    let py = top as f32 + gsz as f32 - ((*v / maxv).clamp(0.0, 1.0) as f32) * (gsz as f32 - 1.0);
+                    if let Some((ppx, ppy)) = prev {
+                        imageproc::drawing::draw_line_segment_mut(img, (ppx, ppy), (px, py), tcol);
+                    }
+                    prev = Some((px, py));
+                }
+            }
+        }
+        "weather" => {
+            let unit = wx.map(|w| w.unit.clone()).unwrap_or_else(|| "C".into());
+            let (code, night, temp) = match wx {
+                Some(x) => (x.code, x.night, x.temp),
+                None => (0, false, 0.0),
+            };
+            let tf = if unit == "F" { temp * 9.0 / 5.0 + 32.0 } else { temp };
+            let tcol = parse_color(&w.color, WHITE);
+            let lcol = parse_color(&w.label_color.clone().or_else(|| w.color.clone()), MUTED);
+            let days_on = w.days.unwrap_or(3).clamp(0, 3) as usize;
+            let show_days = days_on > 0 && hh >= 104 && wx.map(|x| !x.days.is_empty()).unwrap_or(false);
+            let reserve = if show_days { (hh as f32 * 0.34).max(34.0) as i32 } else { 0 };
+            let icon_s = ((hh - reserve) as f32 * 0.60).min(ww as f32 * 0.34).clamp(22.0, 96.0) as i32;
+            wx_icon(img, x + icon_s / 2 + 4, y + icon_s / 2 + 4, icon_s, code, night);
+            let tx = x + icon_s + 14;
+            let tw = ww - icon_s - 14;
+            let tsz = w.value_size.unwrap_or((hh as f32 * 0.30).max(16.0));
+            let temp_s = if wx.is_some() { format!("{tf:.0}\u{00b0}") } else { "--\u{00b0}".into() };
+            p.text(img, tsz, tx, y + 2, &temp_s, tcol, fam, b, i, u);
+            let lsz = w.label_size.unwrap_or((tsz * 0.36).max(9.0));
+            let cond = if wx.is_some() { weather::label(code).to_string() } else { "Set a city".to_string() };
+            let cond_s = fit_text(p, lsz, &cond, tw, fam, b, i);
+            p.text(img, lsz, tx, y + tsz as i32 + 3, &cond_s, lcol, fam, b, i, u);
+            if let Some(wx) = wx {
+                let city_s = fit_text(p, lsz * 0.92, &wx.city, tw, fam, b, i);
+                if !city_s.is_empty() {
+                    p.text(img, lsz * 0.92, tx, y + tsz as i32 + lsz as i32 + 5, &city_s, lcol, fam, b, i, Some(false));
+                }
+                if w.show_value.unwrap_or(false) {
+                    let e = format!("{:.0}% \u{2022} {:.0} km/h", wx.hum, wx.wind);
+                    let es = fit_text(p, lsz * 0.85, &e, tw, fam, b, i);
+                    p.text(img, lsz * 0.85, tx, y + tsz as i32 + lsz as i32 * 2 + 7, &es, lcol, fam, b, i, Some(false));
+                }
+            }
+            if show_days {
+                let days = &wx.unwrap().days;
+                let n = days_on.min(days.len());
+                let top = y + hh - reserve;
+                let cw = ww / n.max(1) as i32;
+                for (i2, d) in days.iter().take(n).enumerate() {
+                    let cx = x + cw * i2 as i32 + cw / 2;
+                    let isz = (reserve as f32 * 0.62).min(cw as f32 * 0.55) as i32;
+                    wx_icon(img, cx, top + isz / 2 + 2, isz, d.code, false);
+                    let hi = if unit == "F" { d.hi * 9.0 / 5.0 + 32.0 } else { d.hi };
+                    let lo = if unit == "F" { d.lo * 9.0 / 5.0 + 32.0 } else { d.lo };
+                    let s = format!("{hi:.0}\u{00b0}/{lo:.0}\u{00b0}");
+                    let fs = (reserve as f32 * 0.22).clamp(8.0, 16.0);
+                    let sw = text_w(p, fs, &s, fam, b, i);
+                    p.text(img, fs, cx - sw / 2, top + isz + 4, &s, tcol, fam, b, i, Some(false));
+                }
+            }
+        }
+        "nowplaying" => {
+            let fallback = w.text.clone().unwrap_or_else(|| "Nothing playing".into());
+            let art_on = w.show_art.unwrap_or(true);
+            let art_s = match w.art_size.unwrap_or(0) {
+                n if n > 0 => n.clamp(16, hh),
+                _ => hh,
+            };
+            let gap = if art_on { 10 } else { 0 };
+            let tx = x + if art_on { art_s + gap } else { 0 };
+            let tw = ww - if art_on { art_s + gap } else { 0 };
+            if art_on {
+                match &np.art {
+                    Some(a) => {
+                        let pic = cover_fit(a, art_s as u32, art_s as u32);
+                        image::imageops::overlay(img, &pic, x as i64, y as i64);
+                    }
+                    None => rounded_rect(img, x, y, art_s, art_s, w.radius.unwrap_or(0), parse_color(&w.bg, PANEL)),
+                }
+            }
+            let live = np.track.as_ref().filter(|t| t.has_meta());
+            let (title, artist) = match live {
+                Some(t) => (
+                    if t.title.trim().is_empty() { fallback.clone() } else { t.title.clone() },
+                    t.artist.clone(),
+                ),
+                None => (fallback.clone(), String::new()),
+            };
+            let ts = (w.value_size.unwrap_or(size)).max(6.0);
+            let asz = (w.label_size.unwrap_or(ts * 0.62)).max(6.0);
+            let tcol = parse_color(&w.color, WHITE);
+            let acol = parse_color(&w.label_color.clone().or_else(|| w.color.clone()), MUTED);
+            let show_artist = w.show_artist.unwrap_or(true);
+            let prog = w.show_progress.unwrap_or(true) && live.map(|t| t.len > 0.5).unwrap_or(false);
+            let bar_h = 4.min(hh / 6).max(2);
+            let pad = if prog { bar_h + 8 } else { 0 };
+            let title_s = fit_text(p, ts, &title, tw, fam, b, i);
+            let artist_s = if show_artist { fit_text(p, asz, &artist, tw, fam, b, i) } else { String::new() };
+            let gap2 = if artist_s.is_empty() { 0 } else { (asz * 0.35) as i32 };
+            let block = ts as i32 + gap2 + if artist_s.is_empty() { 0 } else { asz as i32 };
+            let top = (y + (hh - block - pad) / 2).max(y);
+            p.text(img, ts, tx, top, &title_s, tcol, fam, b, i, u);
+            if !artist_s.is_empty() {
+                p.text(img, asz, tx, top + ts as i32 + gap2, &artist_s, acol, fam, b, i, u);
+            }
+            if prog {
+                if let Some(t) = live {
+                    let py = y + hh - bar_h;
+                    rounded_rect(img, tx, py, tw, bar_h, bar_h / 2, parse_color(&w.bg, PANEL));
+                    let frac = (t.pos / t.len).clamp(0.0, 1.0) as f32;
+                    let fw = (tw as f32 * frac) as i32;
+                    if fw > 0 {
+                        rounded_rect(img, tx, py, fw.max(bar_h), bar_h, bar_h / 2, parse_color(&w.color, ACCENT));
+                    }
+                    if tw > 90 {
+                        let clock = format!("{} / {}", mmss(t.pos), mmss(t.len));
+                        let csz = (asz * 0.8).max(7.0);
+                        let cw = text_w(p, csz, &clock, fam, b, i);
+                        p.text(img, csz, tx + tw - cw, py - csz as i32 - 3, &clock, acol, fam, b, i, Some(false));
+                    }
+                }
+            }
+        }
+        "image" => {
+            if let Some(path) = &w.path {
+                let entry = cache.entry(path.clone()).or_insert_with(|| {
+                    image::open(path).map(|i| i.to_rgb8()).unwrap_or_else(|_| RgbImage::new(2, 2))
+                });
+                if entry.width() > 2 {
+                    let scaled = image::imageops::resize(entry, ww as u32, hh as u32, image::imageops::FilterType::Lanczos3);
+                    image::imageops::overlay(img, &scaled, x as i64, y as i64);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn widgets_only(img: &mut RgbImage, cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView) {
+    for (idx, w) in cfg.widgets.iter().enumerate() {
+        let a = (w.opacity.unwrap_or(1.0) * color_alpha(&w.color)).clamp(0.0, 1.0);
+        if a >= 0.99 {
+            draw_widget(img, w, st, hist, p, cache, anim, idx, np, wx, fx);
+        } else {
+            let mut layer = img.clone();
+            draw_widget(&mut layer, w, st, hist, p, cache, anim, idx, np, wx, fx);
+            blend(img, &layer, a);
+        }
+    }
+}
+
+fn apply_scrim(img: &mut RgbImage, s: f32) {
+    let s = s.clamp(0.0, 0.95);
+    if s <= 0.01 {
+        return;
+    }
+    let k = 1.0 - s;
+    for px in img.pixels_mut() {
+        px[0] = (px[0] as f32 * k) as u8;
+        px[1] = (px[1] as f32 * k) as u8;
+        px[2] = (px[2] as f32 * k) as u8;
+    }
+}
+
+fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView) -> RgbImage {
+    let mut img = match cfg.bg.as_deref() {
+        Some(s) if !s.starts_with('#') => image::open(s)
+            .ok()
+            .map(|i| i.resize_exact(W, H, image::imageops::FilterType::Lanczos3).to_rgb8())
+            .unwrap_or_else(|| RgbImage::from_pixel(W, H, BG)),
+        _ => RgbImage::from_pixel(W, H, parse_color(&cfg.bg, BG)),
+    };
+    apply_scrim(&mut img, cfg.scrim.unwrap_or(0.0));
+    widgets_only(&mut img, cfg, st, hist, p, cache, anim, np, wx, fx);
+    img
+}
+
+fn encode_png(img: &RgbImage) -> Result<Vec<u8>> {
+    let mut buf: Vec<u8> = Vec::new();
+    let (w, h) = (img.width(), img.height());
+    let mut rgba = image::RgbaImage::new(w, h);
+    for (x, y, p) in img.enumerate_pixels() {
+        rgba.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], 255]));
+    }
+    rgba.write_with_encoder(image::codecs::png::PngEncoder::new(&mut buf))?;
+    Ok(buf)
+}
+
+fn encode_capped(img: &RgbImage, max_kb: usize) -> Result<Vec<u8>> {
+    let mut q: u8 = 94;
+    loop {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut enc = JpegEnc::new(&mut buf, q);
+        // 4:4:4 ? no chroma subsampling. The panel misreads 4:2:0 as a checkerboard.
+        enc.set_sampling_factor(SamplingFactor::F_2_2);
+        enc.encode(img.as_raw(), img.width() as u16, img.height() as u16, JColor::Rgb)?;
+        if buf.len() <= max_kb * 1024 || q <= 60 {
+            return Ok(buf);
+        }
+        q -= 3;
+    }
+}
+
+/* ------------------------------- video --------------------------------- */
+
+fn extract_frames(src: &Path, fps: u32, crop: Option<&Crop>, cache: &Path) -> Result<Vec<PathBuf>> {
+    if src.is_dir() {
+        let mut v: Vec<PathBuf> = fs::read_dir(src)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| matches!(p.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(), Some("jpg") | Some("jpeg") | Some("png")))
+            .collect();
+        v.sort();
+        return Ok(v);
+    }
+    fs::create_dir_all(cache)?;
+    for e in fs::read_dir(cache)?.flatten() {
+        let _ = fs::remove_file(e.path());
+    }
+    let vf = match crop {
+        Some(c) => format!(
+            "crop={s}:{s}:{x}:{y},scale={W}:{H},fps={fps}",
+            s = c.size,
+            x = c.x,
+            y = c.y,
+            W = W,
+            H = H,
+            fps = fps
+        ),
+        None => format!(
+            "scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,fps={fps}",
+            W = W,
+            H = H,
+            fps = fps
+        ),
+    };
+    let status = ProcCommand::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-noautorotate", "-y", "-i"]).arg(src)
+        .args(["-vf", &vf, "-q:v", "4"])
+        .arg(cache.join("f_%05d.jpg"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .status().context("running ffmpeg")?;
+    if !status.success() { return Err(anyhow!("ffmpeg failed")); }
+    let mut v: Vec<PathBuf> = fs::read_dir(cache)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("jpg"))
+        .collect();
+    v.sort();
+    Ok(v)
+}
+
+/* -------------------------------- main --------------------------------- */
+
+fn draw_loading(p: &Painter, tick: usize, secs: u64, line: &str) -> RgbImage {
+    let mut img = RgbImage::from_pixel(W, H, Rgb([10, 14, 20]));
+    p.text(&mut img, 30.0, 40, 170, "Loading video", WHITE, &None, None, None, None);
+    p.text(&mut img, 15.0, 40, 214, line, MUTED, &None, None, None, None);
+    p.text(&mut img, 15.0, 40, 240, &format!("{secs}s elapsed"), MUTED, &None, None, None, None);
+    let cx = 240.0f32;
+    let cy = 320.0f32;
+    let r = 30.0f32;
+    for i in 0..10usize {
+        let a = (i as f32 / 10.0) * std::f32::consts::TAU + tick as f32 * 0.35;
+        let x = cx + r * a.cos();
+        let y = cy + r * a.sin();
+        let active = i == tick % 10;
+        let color = if active { ACCENT } else { PANEL };
+        draw_filled_circle_mut(&mut img, (x as i32, y as i32), if active { 9 } else { 5 }, color);
+    }
+    p.text(&mut img, 14.0, 40, 400, "the screen updates when frames are ready", MUTED, &None, None, None, None);
+    img
+}
+
+fn extract_frames_ui(
+    link: &mut Link,
+    p: &Painter,
+    src: &Path,
+    fps: u32,
+    crop: Option<&Crop>,
+    rotate: u32,
+    ui_rotate: u32,
+    cache: &Path,
+    dir: &Path,
+) -> Result<Vec<PathBuf>> {
+    fs::create_dir_all(cache)?;
+    for e in fs::read_dir(cache)?.flatten() {
+        let _ = fs::remove_file(e.path());
+    }
+    let rot = match rotate % 360 {
+        90 => ",transpose=1",
+        180 => ",transpose=1,transpose=1",
+        270 => ",transpose=2",
+        _ => "",
+    };
+    let vf = match crop {
+        Some(c) => format!(
+            "crop={s}:{s}:{x}:{y}{rot},scale={W}:{H},fps={fps}",
+            s = c.size, x = c.x, y = c.y, W = W, H = H, fps = fps
+        ),
+        None => format!(
+            "scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2{rot},fps={fps}",
+            W = W, H = H, fps = fps
+        ),
+    };
+    let mut child = ProcCommand::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-noautorotate", "-y", "-i"])
+        .arg(src)
+        .args(["-vf", &vf, "-q:v", "4"])
+        .arg(cache.join("f_%05d.jpg"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .context("spawn ffmpeg")?;
+
+    let t0 = Instant::now();
+    let mut tick = 0usize;
+    loop {
+        match child.try_wait()? {
+            Some(st) => {
+                if !st.success() {
+                    return Err(anyhow!("ffmpeg failed"));
+                }
+                break;
+            }
+            None => {
+                let img = apply_rotation(draw_loading(p, tick, t0.elapsed().as_secs(), &format!("{fps} fps - square crop")), ui_rotate);
+                if let Ok(j) = encode_capped(&img, 45) {
+                    let _ = link.send_jpeg(&j);
+                }
+                write_status(dir, "extracting", 0.0, None);
+                tick += 1;
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+    }
+
+    let mut v: Vec<PathBuf> = fs::read_dir(cache)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("jpg"))
+        .collect();
+    v.sort();
+    Ok(v)
+}
+
+fn push_hist(hist: &mut Hist, st: &Stats) {
+    let ram = if st.mem_total > 0.0 { st.mem_used / st.mem_total * 100.0 } else { 0.0 };
+    let disk = if st.disk_total > 0.0 { (1.0 - st.disk_free / st.disk_total) * 100.0 } else { 0.0 };
+    let vals: [(&str, f64); 7] = [
+        ("cpu", st.cpu as f64),
+        ("cpu_temp", st.cpu_temp.unwrap_or(0) as f64),
+        ("gpu", st.gpu.unwrap_or(0) as f64),
+        ("gpu_temp", st.gpu_temp.unwrap_or(0) as f64),
+        ("ram_pct", ram),
+        ("disk_pct", disk),
+        ("uptime", 0.0),
+    ];
+    for (k, v) in vals {
+        let e = hist.entry(k.to_string()).or_default();
+        e.push_back(v);
+        if e.len() > 90 {
+            e.pop_front();
+        }
+    }
+}
+
+fn write_stats(dir: &Path, st: &Stats) {
+    let ram = if st.mem_total > 0.0 { st.mem_used / st.mem_total * 100.0 } else { 0.0 };
+    let disk = if st.disk_total > 0.0 { (1.0 - st.disk_free / st.disk_total) * 100.0 } else { 0.0 };
+    let v = serde_json::json!({
+        "cpu": st.cpu,
+        "cpu_temp": st.cpu_temp,
+        "gpu": st.gpu,
+        "gpu_temp": st.gpu_temp,
+        "ram_pct": ram,
+        "ram_used": st.mem_used,
+        "ram_total": st.mem_total,
+        "disk_pct": disk,
+        "disk_free": st.disk_free,
+        "uptime": st.uptime_s,
+    });
+    let tmp = dir.join("stats.tmp");
+    if fs::write(&tmp, v.to_string()).is_ok() {
+        let _ = fs::rename(&tmp, dir.join("stats.json"));
+    }
+}
+
+fn theme_stamp(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok().and_then(|m| m.modified().ok())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = args.first().map(|s| s.as_str()).unwrap_or("--dash");
+    let theme_arg = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1)).cloned();
+    let theme_path = resolve_theme(theme_arg.as_ref());
+
+    match mode {
+        "--np-art-test" => {
+            let path = args.get(1).ok_or_else(|| anyhow!("--np-art-test <file>"))?;
+            smtc::com_init();
+            let h = windows::core::HSTRING::from(path.clone());
+            let op = windows::Storage::StorageFile::GetFileFromPathAsync(&h)?;
+            let file = smtc::block_on(op.into_future())?;
+            let stream = smtc::block_on(file.OpenReadAsync()?.into_future())?;
+            match smtc::read_stream(stream) {
+                Some(b) => {
+                    let decoded = image::load_from_memory(&b);
+                    let dims = decoded.as_ref().ok().map(|i| (i.width(), i.height()));
+                    println!("bytes={} decode={:?}", b.len(), dims);
+                }
+                None => println!("stream read failed"),
+            }
+        }
+        "--fps-test" => {
+            let mut fx = FpsView::default();
+            let dir = app_dir();
+            for i in 0..6 {
+                std::thread::sleep(Duration::from_millis(600));
+                fx.poll(&dir);
+                match &fx.now {
+                    Some(s) => println!("{i}: {:.1} fps  {}", s.fps, s.name),
+                    None => println!("{i}: no data (RTSS not running?)"),
+                }
+            }
+        }
+        "--wx-test" => {
+            let dir = app_dir();
+            match weather::read_config(&dir) {
+                Some((lat, lon, unit, city)) => match weather::fetch(lat, lon, &city, &unit) {
+                    Some(w) => {
+                        weather::save_cache(&dir, &w);
+                        println!(
+                            "{} {:.1}C ({}) hum={} wind={:.1} code={} days={}",
+                            w.city, w.temp, weather::label(w.code), w.hum, w.wind, w.code, w.days.len()
+                        );
+                    }
+                    None => println!("fetch failed"),
+                },
+                None => println!("no weather-config.json"),
+            }
+        }
+        "--np-test" => {
+            match smtc::fetch() {
+                Some(t) => {
+                    println!(
+                        "title={:?}\nartist={:?}\nalbum={:?}\nplaying={} pos={:.1}/{:.1}\nart={} bytes",
+                        t.title,
+                        t.artist,
+                        t.album,
+                        t.playing,
+                        t.pos,
+                        t.len,
+                        t.art.as_ref().map(|a| a.len()).unwrap_or(0)
+                    );
+                    if let Some(a) = &t.art {
+                        let p = app_dir().join("np-art.png");
+                        let _ = fs::write(&p, a);
+                        println!("wrote {}", p.display());
+                    }
+                }
+                None => println!("no media session"),
+            }
+        }
+        "--temps" => {
+            let mut sensors = Sensors::new();
+            let st = sensors.read();
+            let line = format!(
+                "cpu={:.0}% cpu_temp={:?} gpu={:?} gpu_temp={:?} ram={:.1}/{:.1}GB disk_free={:.1}GB",
+                st.cpu, st.cpu_temp, st.gpu, st.gpu_temp, st.mem_used, st.mem_total, st.disk_free
+            );
+            println!("{line}");
+            log_line(&line);
+        }
+        "--reset" => {
+            let path = args.get(1).ok_or_else(|| anyhow!("--reset <image>"))?;
+            let mut link = Link::open()?;
+            link.send_cmd(0x01, &[], false)?;
+            log_line("device restart sent");
+            std::thread::sleep(Duration::from_secs(3));
+            let mut link2 = Link::open()?;
+            link2.clear();
+            std::thread::sleep(Duration::from_millis(300));
+            let info = link2.info().unwrap_or_default();
+            let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
+            link2.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
+            let angle = info.get("angle").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(270);
+            let img = image::open(path)?.to_rgb8();
+            let out = apply_rotation(square_fit(&img, None), angle);
+            let data = encode_png(&out)?;
+            link2.send_jpeg(&data)?;
+            log_line(&format!("reset: sent {} KB after restart", data.len() / 1024));
+            println!("sent {} bytes", data.len());
+        }
+        "--info" => {
+            let mut link = Link::open()?;
+            let info = link.info()?;
+            log_line(&format!("info: {info}"));
+            println!("{info}");
+        }
+        "--render" => {
+            let theme = args.get(1).ok_or_else(|| anyhow!("--render <theme> <out.png>"))?;
+            let out = args.get(2).ok_or_else(|| anyhow!("--render <theme> <out.png>"))?;
+            let p = Painter::new()?;
+            let cfg = load_config(Path::new(theme))?;
+            let mut np = NowPlaying::default();
+            np.poll_if_due(&app_dir());
+            let wx = weather::read_config(&app_dir())
+                .and_then(|(lat, lon, unit, city)| weather::fetch(lat, lon, &city, &unit));
+            let mut fx = FpsView::default();
+            if let Ok(txt) = fs::read_to_string(app_dir().join("fps.json")) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                    let n = v.get("fps").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    if n > 0.0 {
+                        fx.now = Some(fps::Sample { name, fps: n });
+                    }
+                    if let Some(arr) = v.get("hist").and_then(|x| x.as_array()) {
+                        for x in arr {
+                            if let Some(v) = x.as_f64() { fx.hist.push_back(v); }
+                        }
+                    }
+                }
+            }
+            let st = Stats {
+                cpu: 37.0,
+                cpu_temp: Some(52),
+                gpu: Some(21),
+                gpu_temp: Some(44),
+                mem_used: 18.4,
+                mem_total: 48.0,
+                disk_free: 66.0,
+                disk_total: 171.0,
+                uptime_s: 7200,
+            };
+            let img = render(&cfg, &st, &Hist::new(), &p, &mut ImgCache::new(), &mut Anim::new(), &np, wx.as_ref(), &fx);
+            img.save(out)?;
+            println!("wrote {out}");
+        }
+        "--bench" => {
+            let p = Painter::new()?;
+            let mut link = Link::open()?;
+            let info = link.info()?;
+            let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
+            link.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
+            let cfg = load_config(&theme_path).unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![] });
+            let mut bcache = ImgCache::new();
+            let simple = render(&cfg, &Stats { cpu: 12.0, gpu: Some(3), gpu_temp: Some(39), mem_used: 8.0, mem_total: 48.0, disk_free: 66.0, disk_total: 171.0, uptime_s: 7200, ..Default::default() }, &Hist::new(), &p, &mut bcache, &mut Anim::new(), &NowPlaying::default(), None, &FpsView::default());
+            let mut complex = RgbImage::new(W, H);
+            for (x, y, px) in complex.enumerate_pixels_mut() {
+                let v = ((x * 7 + y * 13) % 255) as u8;
+                *px = Rgb([v, v.wrapping_mul(3), v.wrapping_add(40)]);
+            }
+            for (label, img) in [("complex", complex), ("theme", simple)] {
+                let jpeg = encode_capped(&img, 80)?;
+                let n = 30;
+                let t0 = Instant::now();
+                for _ in 0..n { link.send_jpeg(&jpeg)?; }
+                let dt = t0.elapsed().as_secs_f64();
+                let fps = n as f64 / dt;
+                let kb = jpeg.len() as f64 / 1024.0;
+                let line = format!("{label}: {kb:.1} KB/frame, {fps:.1} fps, {:.0} KB/s", kb * fps);
+                log_line(&line);
+                println!("{line}");
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        }
+        "--video" => {
+            let src = args.get(1).ok_or_else(|| anyhow!("--video <file-or-folder> [fps]"))?;
+            let fps: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(20);
+            let cache = app_dir().join("frames");
+            let frames = extract_frames(Path::new(src), fps, None, &cache)?;
+            if frames.is_empty() { return Err(anyhow!("no frames")); }
+            let mut link = Link::open()?;
+            let info = link.info()?;
+            let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
+            link.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
+            log_line(&format!("video: {} frames @ {fps} fps", frames.len()));
+            let period = Duration::from_secs_f64(1.0 / fps as f64);
+            let mut next = Instant::now();
+            let t_start = Instant::now();
+            let mut sent: u64 = 0;
+            loop {
+                for f in &frames {
+                    let bytes = fs::read(f)?;
+                    link.send_jpeg(&bytes)?;
+                    sent += 1;
+                    if sent % 100 == 0 {
+                        let secs = t_start.elapsed().as_secs_f64();
+                        let line = format!("video: {sent} frames in {secs:.1}s = {:.1} fps", sent as f64 / secs);
+                        log_line(&line);
+                        if sent % 500 == 0 { println!("{line}"); }
+                    }
+                    next += period;
+                    let now = Instant::now();
+                    if next > now { std::thread::sleep(next - now); } else { next = now; }
+                }
+            }
+        }
+        _ => {
+            let p = Painter::new()?;
+            let dir = app_dir();
+            let cmd_path = dir.join("command.json");
+            let mut link: Option<Link> = None;
+            let mut sensors = Sensors::new();
+            let mut cmd = Command::default();
+            let mut stamp: Option<SystemTime> = None;
+            let _ = poll_command(&cmd_path, &mut stamp, &mut cmd);
+            let mut theme_path = resolve_theme(cmd.theme.as_ref());
+            let mut cfg = load_config(&theme_path)
+                .unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![] });
+            let mut theme_stamp_now = theme_stamp(&theme_path);
+            let mut img_cache: Option<(String, Option<Crop>, Vec<u8>)> = None;
+            let mut vid_cache: Option<(String, Option<Crop>, u32, Vec<PathBuf>)> = None;
+            let mut last_status = Instant::now() - Duration::from_secs(10);
+            let mut rotate: u32 = 270;
+            let mut last_ka = Instant::now() - Duration::from_secs(5);
+            let mut st = sensors.read();
+            let mut hist: Hist = HashMap::new();
+            let mut imgmap: ImgCache = HashMap::new();
+            let mut anim: Anim = HashMap::new();
+            let mut np = NowPlaying::default();
+            let mut wx: Option<weather::Wx> = None;
+            let mut wx_last = Instant::now() - Duration::from_secs(3600);
+            let mut wx_cfg_stamp: Option<SystemTime> = None;
+            let mut fx = FpsView::default();
+            let mut stats_last = Instant::now() - Duration::from_secs(5);
+            let mut ocache: Option<(String, Option<Crop>, u32, Vec<PathBuf>)> = None;
+            let mut ocache_img: Option<(String, Option<Crop>, RgbImage)> = None;
+            log_line("daemon ready");
+
+            loop {
+                if poll_command(&cmd_path, &mut stamp, &mut cmd) {
+                    log_line(&format!("cmd: mode={} path={:?} crop={:?} fps={:?}", cmd.mode, cmd.path, cmd.crop, cmd.fps));
+                    if let Some(t) = &cmd.theme {
+                        theme_path = resolve_theme(Some(t));
+                        if let Ok(c) = load_config(&theme_path) { cfg = c; }
+                        theme_stamp_now = theme_stamp(&theme_path);
+                    }
+                }
+
+                if stats_last.elapsed() >= Duration::from_secs(1) {
+                    st = sensors.read();
+                    stats_last = Instant::now();
+                    push_hist(&mut hist, &st);
+                    np.poll_if_due(&dir);
+                    fx.poll(&dir);
+                    if let Some(stamp) = fs::metadata(dir.join(weather::CONFIG)).and_then(|m| m.modified()).ok() {
+                        if Some(stamp) != wx_cfg_stamp {
+                            wx_cfg_stamp = Some(stamp);
+                            wx_last = Instant::now() - Duration::from_secs(3600);
+                        }
+                    }
+                    if wx_last.elapsed() >= Duration::from_secs(900) {
+                        wx_last = Instant::now();
+                        if let Some((lat, lon, unit, city)) = weather::read_config(&dir) {
+                            match weather::fetch(lat, lon, &city, &unit) {
+                                Some(w) => {
+                                    weather::save_cache(&dir, &w);
+                                    log_line(&format!("weather: {:.0}C {} {}", w.temp, w.city, weather::label(w.code)));
+                                    wx = Some(w);
+                                }
+                                None => log_line("weather: fetch failed"),
+                            }
+                        }
+                    }
+                    write_stats(&dir, &st);
+                }
+
+                if link.is_none() {
+                    match Link::open() {
+                        Ok(mut l) => {
+                            l.clear();
+                            std::thread::sleep(Duration::from_millis(250));
+                            let info = l.info().unwrap_or_default();
+                            let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
+                            l.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
+                            rotate = info.get("angle").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(270);
+                            log_line(&format!("connected fw {ver} angle {rotate}"));
+                            link = Some(l);
+                        }
+                        Err(e) => {
+                            if last_status.elapsed() > Duration::from_secs(2) {
+                                write_status(&dir, &cmd.mode, 0.0, Some(&e.to_string()));
+                                last_status = Instant::now();
+                            }
+                            std::thread::sleep(Duration::from_secs(2));
+                            continue;
+                        }
+                    }
+                }
+
+                let Some(mut l) = link.take() else { continue };
+                let mut keep = true;
+                if last_ka.elapsed() > Duration::from_millis(1500) {
+                    l.keepalive();
+                    last_ka = Instant::now();
+                }
+                if let Some(r) = cmd.rotate {
+                    if r % 360 != rotate {
+                        rotate = r % 360;
+                        img_cache = None;
+                        vid_cache = None;
+                        log_line(&format!("rotate override {rotate}"));
+                    }
+                }
+
+                match cmd.mode.as_str() {
+                    "overlay" => {
+                        let path = cmd.path.clone().unwrap_or_default();
+                        let theme_here = resolve_theme(cmd.theme.as_ref());
+                        let ocfg = load_config(&theme_here)
+                            .unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![] });
+                        let is_video = cmd.video.unwrap_or(false);
+                        if is_video {
+                            let fps = cmd.fps.unwrap_or(20).clamp(1, 60);
+                            let key = (path.clone(), cmd.crop.clone(), fps);
+                            let fresh = ocache.as_ref().map(|c| (&c.0, &c.1, c.2)) != Some((&key.0, &key.1, key.2));
+                            if fresh {
+                                let cache_dir = dir.join("frames");
+                                match extract_frames_ui(&mut l, &p, Path::new(&path), fps, cmd.crop.as_ref(), 0, rotate, &cache_dir, &dir) {
+                                    Ok(frames) if !frames.is_empty() => {
+                                        log_line(&format!("overlay video: {} frames @ {fps}", frames.len()));
+                                        ocache = Some((path.clone(), cmd.crop.clone(), fps, frames));
+                                    }
+                                    _ => ocache = None,
+                                }
+                            }
+                            if let Some((_, _, _, frames)) = &ocache {
+                                let period = Duration::from_secs_f64(1.0 / fps as f64);
+                                let mut next = Instant::now();
+                                let t0 = Instant::now();
+                                let mut sent = 0u64;
+                                'ov: for f in frames {
+                                    let Ok(bytes) = fs::read(f) else { continue };
+                                    let Ok(dynimg) = image::load_from_memory(&bytes) else { continue };
+                                    let mut frame = dynimg.to_rgb8();
+                                    if frame.width() != W || frame.height() != H {
+                                        frame = image::imageops::resize(&frame, W, H, image::imageops::FilterType::Lanczos3);
+                                    }
+                                    apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
+                                    widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx);
+                                    let comp = apply_rotation(frame, rotate);
+                                    let data = encode_capped(&comp, 220)?;
+                                    if let Err(e) = l.send_jpeg(&data) {
+                                        log_line(&format!("overlay send error: {e}"));
+                                        keep = false;
+                                        break 'ov;
+                                    }
+                                    sent += 1;
+                                    next += period;
+                                    let now = Instant::now();
+                                    if next > now { std::thread::sleep(next - now); } else { next = now; }
+                                    if sent % 10 == 0 {
+                                        np.poll_if_due(&dir);
+                                fx.poll(&dir);
+                                        fx.poll(&dir);
+                    fx.poll(&dir);
+                    if let Some(stamp) = fs::metadata(dir.join(weather::CONFIG)).and_then(|m| m.modified()).ok() {
+                        if Some(stamp) != wx_cfg_stamp {
+                            wx_cfg_stamp = Some(stamp);
+                            wx_last = Instant::now() - Duration::from_secs(3600);
+                        }
+                    }
+                    if wx_last.elapsed() >= Duration::from_secs(900) {
+                        wx_last = Instant::now();
+                        if let Some((lat, lon, unit, city)) = weather::read_config(&dir) {
+                            match weather::fetch(lat, lon, &city, &unit) {
+                                Some(w) => {
+                                    weather::save_cache(&dir, &w);
+                                    log_line(&format!("weather: {:.0}C {} {}", w.temp, w.city, weather::label(w.code)));
+                                    wx = Some(w);
+                                }
+                                None => log_line("weather: fetch failed"),
+                            }
+                        }
+                    }
+                                        if last_ka.elapsed() > Duration::from_millis(1500) {
+                                            l.keepalive();
+                                            last_ka = Instant::now();
+                                        }
+                                        if poll_command(&cmd_path, &mut stamp, &mut cmd) {
+                                            break 'ov;
+                                        }
+                                    }
+                                }
+                                if last_status.elapsed() > Duration::from_secs(2) {
+                                    let secs = t0.elapsed().as_secs_f64().max(0.001);
+                                    write_status(&dir, "overlay", sent as f64 / secs, None);
+                                    last_status = Instant::now();
+                                }
+                            } else {
+                                std::thread::sleep(Duration::from_millis(500));
+                            }
+                        } else {
+                            let key = (path.clone(), cmd.crop.clone());
+                            let fresh = ocache_img.as_ref().map(|c| (&c.0, &c.1)) != Some((&key.0, &key.1));
+                            if fresh {
+                                match image::open(&path) {
+                                    Ok(im) => {
+                                        ocache_img = Some((path.clone(), cmd.crop.clone(), square_fit(&im.to_rgb8(), cmd.crop.as_ref())));
+                                    }
+                                    Err(e) => {
+                                        log_line(&format!("overlay image load failed: {e}"));
+                                        ocache_img = None;
+                                    }
+                                }
+                            }
+                            if let Some((_, _, bg)) = &ocache_img {
+                                let mut frame = bg.clone();
+                                np.poll_if_due(&dir);
+                                fx.poll(&dir);
+                    fx.poll(&dir);
+                    if let Some(stamp) = fs::metadata(dir.join(weather::CONFIG)).and_then(|m| m.modified()).ok() {
+                        if Some(stamp) != wx_cfg_stamp {
+                            wx_cfg_stamp = Some(stamp);
+                            wx_last = Instant::now() - Duration::from_secs(3600);
+                        }
+                    }
+                    if wx_last.elapsed() >= Duration::from_secs(900) {
+                        wx_last = Instant::now();
+                        if let Some((lat, lon, unit, city)) = weather::read_config(&dir) {
+                            match weather::fetch(lat, lon, &city, &unit) {
+                                Some(w) => {
+                                    weather::save_cache(&dir, &w);
+                                    log_line(&format!("weather: {:.0}C {} {}", w.temp, w.city, weather::label(w.code)));
+                                    wx = Some(w);
+                                }
+                                None => log_line("weather: fetch failed"),
+                            }
+                        }
+                    }
+                                apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
+                                widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx);
+                                let comp = apply_rotation(frame, rotate);
+                                let data = encode_capped(&comp, 240)?;
+                                if let Err(e) = l.send_jpeg(&data) {
+                                    log_line(&format!("overlay send error: {e}"));
+                                    keep = false;
+                                }
+                            }
+                            if last_status.elapsed() > Duration::from_secs(2) {
+                                write_status(&dir, "overlay", 0.0, None);
+                                last_status = Instant::now();
+                            }
+                            let t0 = Instant::now();
+                            while t0.elapsed() < Duration::from_secs(1) {
+                                std::thread::sleep(Duration::from_millis(200));
+                                if last_ka.elapsed() > Duration::from_millis(1500) {
+                                    l.keepalive();
+                                    last_ka = Instant::now();
+                                }
+                                if poll_command(&cmd_path, &mut stamp, &mut cmd) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    "image" => {
+                        let path = cmd.path.clone().unwrap_or_default();
+                        let key = (path.clone(), cmd.crop.clone());
+                        if img_cache.as_ref().map(|c| (&c.0, &c.1)) != Some((&key.0, &key.1)) {
+                            match image::open(&path) {
+                                Ok(im) => {
+                                    let out = apply_rotation(square_fit(&im.to_rgb8(), cmd.crop.as_ref()), rotate);
+                                    let use_png = cmd.format.as_deref().unwrap_or("jpeg") != "jpeg";
+                                    let data = if use_png { encode_png(&out)? } else { encode_capped(&out, 260)? };
+                                    log_line(&format!("image frame {} KB ({})", data.len() / 1024, if use_png { "png" } else { "jpeg" }));
+                                    img_cache = Some((path.clone(), cmd.crop.clone(), data));
+                                }
+                                Err(e) => {
+                                    log_line(&format!("image load failed: {e}"));
+                                    img_cache = None;
+                                }
+                            }
+                        }
+                        if let Some((_, _, jpeg)) = &img_cache {
+                            if let Err(e) = l.send_jpeg(jpeg) {
+                                log_line(&format!("send error: {e}"));
+                                keep = false;
+                            }
+                        }
+                        if last_status.elapsed() > Duration::from_secs(2) {
+                            write_status(&dir, "image", 0.0, if img_cache.is_none() { Some("image not loaded") } else { None });
+                            last_status = Instant::now();
+                        }
+                        let t0 = Instant::now();
+                        while t0.elapsed() < Duration::from_secs(2) {
+                            std::thread::sleep(Duration::from_millis(200));
+                            if last_ka.elapsed() > Duration::from_millis(1500) {
+                                l.keepalive();
+                                last_ka = Instant::now();
+                            }
+                            if poll_command(&cmd_path, &mut stamp, &mut cmd) { break; }
+                        }
+                    }
+                    "video" => {
+                        let path = cmd.path.clone().unwrap_or_default();
+                        let fps = cmd.fps.unwrap_or(20).clamp(1, 60);
+                        let key = (path.clone(), cmd.crop.clone(), fps);
+                        let fresh = vid_cache
+                            .as_ref()
+                            .map(|c| (&c.0, &c.1, c.2))
+                            != Some((&key.0, &key.1, key.2));
+                        if fresh {
+                            let cache = dir.join("frames");
+                            match extract_frames_ui(&mut l, &p, Path::new(&path), fps, cmd.crop.as_ref(), rotate, rotate, &cache, &dir) {
+                                Ok(frames) if !frames.is_empty() => {
+                                    log_line(&format!("video: {} frames @ {fps}", frames.len()));
+                                    vid_cache = Some((path.clone(), cmd.crop.clone(), fps, frames));
+                                }
+                                _ => {
+                                    log_line("video extract failed");
+                                    vid_cache = None;
+                                }
+                            }
+                        }
+                        if let Some((_, _, _, frames)) = &vid_cache {
+                            let period = Duration::from_secs_f64(1.0 / fps as f64);
+                            let mut next = Instant::now();
+                            let t_start = Instant::now();
+                            let mut sent = 0u64;
+                            'play: for f in frames {
+                                let Ok(bytes) = fs::read(f) else { continue };
+                                if let Err(e) = l.send_jpeg(&bytes) {
+                                    log_line(&format!("video send error: {e}"));
+                                    keep = false;
+                                    break 'play;
+                                }
+                                sent += 1;
+                                next += period;
+                                let now = Instant::now();
+                                if next > now { std::thread::sleep(next - now); } else { next = now; }
+                                if sent % 10 == 0 {
+                                    if last_ka.elapsed() > Duration::from_millis(1500) {
+                                        l.keepalive();
+                                        last_ka = Instant::now();
+                                    }
+                                    if poll_command(&cmd_path, &mut stamp, &mut cmd) {
+                                        break 'play;
+                                    }
+                                }
+                            }
+                            if last_status.elapsed() > Duration::from_secs(2) {
+                                let secs = t_start.elapsed().as_secs_f64().max(0.001);
+                                write_status(&dir, "video", sent as f64 / secs, None);
+                                last_status = Instant::now();
+                            }
+                        } else {
+                            std::thread::sleep(Duration::from_millis(500));
+                        }
+                    }
+                    _ => {
+                        if let Some(now) = theme_stamp(&theme_path) {
+                            if Some(now) != theme_stamp_now {
+                                if let Ok(c) = load_config(&theme_path) { cfg = c; log_line("theme reloaded"); }
+                                theme_stamp_now = Some(now);
+                            }
+                        }
+                        let img = apply_rotation(render(&cfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx), rotate);
+                        let jpeg = encode_capped(&img, 200)?;
+                        if let Err(e) = l.send_jpeg(&jpeg) {
+                            log_line(&format!("send error: {e}"));
+                            keep = false;
+                        }
+                        if last_status.elapsed() > Duration::from_secs(2) {
+                            write_status(&dir, "dashboard", 2.0, None);
+                            last_status = Instant::now();
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+
+                if keep {
+                    link = Some(l);
+                } else {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,95 @@
+# Lovi Control
+
+A native Windows driver, dashboard and theme designer for the **LOVINGCOOL / TXW818 480×480 USB LCD** (the square pump-screen used on some AIO coolers).
+
+No vendor software, no Electron, no background bloat: a small Rust daemon speaks the panel's serial protocol directly, and a second binary gives you a live designer.
+
+![dashboard preview](docs/preview.png)
+
+## Why
+
+The vendor app that ships with these panels is a ~1 GB Electron bundle that idles at roughly **1/3 of a CPU core and ~850 MB of RAM**. This replacement renders the same 480×480 JPEG dashboard from **~40 MB and under 1 % of one core**, and adds features the vendor app never had (theme designer, live media artwork, weather, FPS overlay).
+
+Measured on the same machine, 60-second samples, same method:
+
+| | Vendor app | Lovi Control (dashboard) |
+|---|---:|---:|
+| CPU | 2.50 % of 12 threads | **0.067 %** |
+| RAM | 855 MB | **39 MB** |
+| Processes | 5 | **1** |
+
+## Features
+
+- **Dashboards** — CPU/GPU/RAM/disk/uptime widgets, animated bars and rings, sparklines, clocks, text, images.
+- **Theme designer** — drag/resize/select widgets on a 480×480 canvas, per-part colours, gradients, opacity (hex + alpha), installed system fonts with bold/italic/underline, z-order, named theme save/load with a live thumbnail grid.
+- **Video / image overlays** — play an MKV/MP4 clip behind your widgets, or use a still image, with crop.
+- **Now playing** — title, artist, cover art and progress from the Windows media session (Spotify, YouTube Music, browsers, VLC…), via SMTC.
+- **Weather** — current conditions + 3-day forecast from Open-Meteo (no API key), procedurally drawn icons with day/night variants.
+- **Game FPS** — current FPS, source app and frame-rate sparkline read from the RivaTuner Statistics Server shared memory (ships with MSI Afterburner).
+- **Autostart toggle** in the UI, and a single daemon that owns the USB port.
+
+## Requirements
+
+- Windows 10/11 (x64)
+- Rust (stable) to build
+- Optional: **ffmpeg** in `PATH` for video overlays
+- Optional: **MSI Afterburner / RTSS** for FPS, and **MSI Afterburner** shared memory for CPU temperature
+- Optional: **NVIDIA GPU + driver** for GPU stats (via NVML)
+
+## Build
+
+```powershell
+cargo build --release
+```
+
+Binaries land in `target\release\`:
+
+| Binary | Role |
+|---|---|
+| `lovi-rust.exe` | daemon: owns the panel, renders, streams |
+| `lovi-gui.exe` | control panel + theme designer |
+
+Run the daemon, then the GUI:
+
+```powershell
+.\lovi-rust.exe
+.\lovi-gui.exe
+```
+
+The GUI writes `command.json`; the daemon watches it and switches modes instantly.
+
+## Hardware / protocol
+
+The panel enumerates as USB `33C3:7791`, a CDC serial port (e.g. `COM3`) at **2 Mbaud**.
+
+- Command frames: `AA <len16> <cmd> <payload> <crc16>`
+- Image frames: JPEG length-prefixed, with checksum
+- Keepalive opcode `0x11` is required roughly every 1.5 s or the panel drops the link
+- **JPEG only** — PNG either wedges the panel or renders as garbage
+- Baseline JPEG, 4:2:0; 4:4:4 produces a checkerboard on this panel
+- Panel is mounted rotated: the daemon rotates the composite by 270° before encoding
+- Full 480×480 frames at 20 fps fit comfortably in the ~10 MB/s the link provides
+
+## Configuration
+
+Everything lives next to the executables:
+
+| File | Purpose |
+|---|---|
+| `command.json` | current mode/theme/crop (written by the GUI) |
+| `status.json` | live connection state |
+| `stats.json` | sensor values |
+| `themes/*.json` | saved themes |
+| `weather-config.json` | city + unit for the weather widget |
+| `lovi.log` | daemon log |
+
+## Privacy
+
+- No telemetry, no accounts, no analytics.
+- Weather goes to Open-Meteo with only the coordinates **you** configure, cached locally for 15 minutes.
+- Media metadata (title/artist/artwork) is read locally from the Windows media session and never leaves the machine.
+- FPS is read from local shared memory.
+
+## Disclaimer
+
+Unofficial, community-built and not affiliated with Dongguan Hongtai Technology, LOVINGCOOL, MSI, or RivaTuner. Use at your own risk — the protocol was reverse-engineered from the vendor client and verified against one panel model (`TXW818-ST7701S-4.0inch`, firmware 4.5). Other revisions may differ.

@@ -1,0 +1,44 @@
+# ---- build output ----
+/target/
+/pframes/
+/asar/
+
+# ---- runtime state (machine-specific) ----
+/frames/
+/proxies/
+command.json
+status.json
+stats.json
+gui-state.json
+nowplaying.json
+np-art.png
+weather.json
+weather-config.json
+fps.json
+*.log
+
+# ---- local scratch / dev scripts ----
+*.ps1
+*.py
+*.exe
+bench*.txt
+cleanup-vendor.txt
+video-*.txt
+newblock.txt
+widgets_block.txt
+preview*.png
+!docs/*.png
+strips.png
+test*.jpg
+
+# ---- user themes stay private; only built-ins are published ----
+/themes/custom.json
+/themes/custom2.json
+/themes/newww.json
+/themes/momomo.json
+
+# ---- editors / OS ----
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
