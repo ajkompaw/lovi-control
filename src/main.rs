@@ -8,6 +8,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 mod smtc;
 mod fps;
+mod audio;
+mod lyrics;
 mod weather;
 
 use ab_glyph::{FontArc, PxScale};
@@ -101,6 +103,9 @@ struct Widget {
     #[serde(default)] art_size: Option<i32>,
 #[serde(default)] days: Option<i32>,
     #[serde(default)] show_graph: Option<bool>,
+    #[serde(default)] bars: Option<i32>,
+    #[serde(default)] style: Option<String>,
+    #[serde(default)] lines: Option<i32>,
 }
 
 type Hist = HashMap<String, VecDeque<f64>>;
@@ -793,6 +798,18 @@ impl Default for NowPlaying {
 }
 
 impl NowPlaying {
+    /// Estimated playback position (SMTC is polled once a second; interpolate between polls).
+    fn position(&self) -> f64 {
+        match &self.track {
+            Some(t) if t.len > 0.0 => {
+                let extra = if t.playing { self.last.elapsed().as_secs_f64() } else { 0.0 };
+                (t.pos + extra).min(t.len)
+            }
+            Some(t) => t.pos,
+            None => 0.0,
+        }
+    }
+
     /// Pull the current media session at most once a second and publish it for the GUI.
     fn poll_if_due(&mut self, dir: &Path) {
         if self.last.elapsed() < Duration::from_millis(900) {
@@ -837,6 +854,12 @@ impl NowPlaying {
         let _ = fs::write(dir.join("nowplaying.json"), json.to_string());
         self.track = t;
     }
+}
+
+#[derive(Default)]
+struct LyrState {
+    key: String,
+    lines: Vec<lyrics::Line>,
 }
 
 fn mmss(s: f64) -> String {
@@ -1042,7 +1065,7 @@ fn wx_icon(img: &mut RgbImage, cx: i32, cy: i32, s: i32, code: i32, night: bool)
     }
 }
 
-fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, idx: usize, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView) {
+fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, idx: usize, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) {
     let (x, y, ww, hh) = (w.x, w.y, w.w.max(8), w.h.max(8));
     let size = if w.size > 0.0 { w.size } else { (hh as f32 * 0.72).max(8.0) };
     let fam = &w.font;
@@ -1236,6 +1259,75 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
                 }
             }
         }
+        "lyrics" => {
+            let n = w.lines.unwrap_or(3).clamp(1, 8) as usize;
+            let tcol = parse_color(&w.color, WHITE);
+            let lcol = parse_color(&w.label_color.clone().or_else(|| w.color.clone()), MUTED);
+            let asz = w.value_size.unwrap_or((hh as f32 * 0.17).max(9.0));
+            let isz = w.label_size.unwrap_or((asz * 0.78).max(8.0));
+            let gap = ((asz * 0.30) as i32).max(2);
+            if ly.lines.is_empty() {
+                let msg = w.text.clone().unwrap_or_else(|| "No lyrics".into());
+                let s = fit_text(p, isz, &msg, ww, fam, b, i);
+                let sw = text_w(p, isz, &s, fam, b, i);
+                p.text(img, isz, x + (ww - sw) / 2, y + hh / 2 - isz as i32 / 2, &s, lcol, fam, b, i, None);
+            } else {
+                let pos = np.position();
+                let before = n.saturating_sub(1) / 2;
+                let synced = lyrics::is_synced(&ly.lines);
+                let cur = if synced { lyrics::index_at(&ly.lines, pos) } else { 0 };
+                let start = if synced { cur.saturating_sub(before) } else { 0 };
+                let end = (start + n).min(ly.lines.len());
+                let mut yy = y + hh / 2 - asz as i32 / 2 - ((cur - start) as i32) * (isz as i32 + gap);
+                for li in start..end {
+                    let l = &ly.lines[li];
+                    let active = synced && li == cur;
+                    let sz = if active { asz } else { isz };
+                    let col = if active { tcol } else { lcol };
+                    let s = fit_text(p, sz, &l.text, ww, fam, b, i);
+                    if !s.is_empty() {
+                        let sw = text_w(p, sz, &s, fam, b, i);
+                        p.text(img, sz, x + (ww - sw) / 2, yy, &s, col, fam, b, i, if active { u } else { None });
+                    }
+                    yy += sz as i32 + gap;
+                }
+            }
+        }
+        "spectrum" => {
+            let n = w.bars.unwrap_or(32).clamp(4, 64) as usize;
+            let mirror = w.style.as_deref() == Some("mirror");
+            let c1 = parse_color(&w.color, ACCENT);
+            let c2 = parse_color(&w.gradient_color.clone().or_else(|| w.color.clone()), c1);
+            let src_n = sx.len().max(1);
+            let gap = if ww / n as i32 >= 6 { 1 } else { 0 };
+            let bw = ((ww as f32 / n as f32) - gap as f32).max(1.0);
+            let grad = w.gradient.unwrap_or(true);
+            for i in 0..n {
+                let bi = (i * src_n / n).min(src_n - 1);
+                let v = sx.get(bi).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                let bx = x + (i as f32 * (bw + gap as f32)) as i32;
+                if bx >= x + ww {
+                    break;
+                }
+                let bh = ((v * hh as f32) as i32).max(1);
+                let (top, bot) = if mirror {
+                    let half = bh / 2;
+                    let cy = y + hh / 2;
+                    (cy - half, cy + half)
+                } else {
+                    (y + hh - bh, y + hh)
+                };
+                for row in top.max(y)..bot.min(y + hh) {
+                    let t = if bot > top { (row - top) as f32 / (bot - top) as f32 } else { 0.0 };
+                    let col = if grad { lerp_rgb(c1, c2, t) } else { c1 };
+                    for cx in bx..(bx + bw as i32).min(x + ww) {
+                        if cx >= 0 && row >= 0 && (cx as u32) < W && (row as u32) < H {
+                            img.put_pixel(cx as u32, row as u32, col);
+                        }
+                    }
+                }
+            }
+        }
         "weather" => {
             let unit = wx.map(|w| w.unit.clone()).unwrap_or_else(|| "C".into());
             let (code, night, temp) = match wx {
@@ -1365,14 +1457,14 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
     }
 }
 
-fn widgets_only(img: &mut RgbImage, cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView) {
+fn widgets_only(img: &mut RgbImage, cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) {
     for (idx, w) in cfg.widgets.iter().enumerate() {
         let a = (w.opacity.unwrap_or(1.0) * color_alpha(&w.color)).clamp(0.0, 1.0);
         if a >= 0.99 {
-            draw_widget(img, w, st, hist, p, cache, anim, idx, np, wx, fx);
+            draw_widget(img, w, st, hist, p, cache, anim, idx, np, wx, fx, sx, ly);
         } else {
             let mut layer = img.clone();
-            draw_widget(&mut layer, w, st, hist, p, cache, anim, idx, np, wx, fx);
+            draw_widget(&mut layer, w, st, hist, p, cache, anim, idx, np, wx, fx, sx, ly);
             blend(img, &layer, a);
         }
     }
@@ -1391,7 +1483,7 @@ fn apply_scrim(img: &mut RgbImage, s: f32) {
     }
 }
 
-fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView) -> RgbImage {
+fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) -> RgbImage {
     let mut img = match cfg.bg.as_deref() {
         Some(s) if !s.starts_with('#') => image::open(s)
             .ok()
@@ -1400,7 +1492,7 @@ fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCac
         _ => RgbImage::from_pixel(W, H, parse_color(&cfg.bg, BG)),
     };
     apply_scrim(&mut img, cfg.scrim.unwrap_or(0.0));
-    widgets_only(&mut img, cfg, st, hist, p, cache, anim, np, wx, fx);
+    widgets_only(&mut img, cfg, st, hist, p, cache, anim, np, wx, fx, sx, ly);
     img
 }
 
@@ -1640,8 +1732,48 @@ fn main() -> Result<()> {
                 None => println!("stream read failed"),
             }
         }
+        "--lyrics-test" => {
+            let artist = args.get(1).cloned().unwrap_or_default();
+            let title = args.get(2).cloned().unwrap_or_default();
+            let dur: f64 = args.get(3).and_then(|x| x.parse().ok()).unwrap_or(0.0);
+            match lyrics::fetch(&title, &artist, "", dur) {
+                Some(l) => {
+                    println!("{} lines, synced={}", l.len(), lyrics::is_synced(&l));
+                    for x in l.iter().take(8) {
+                        println!("{:>7.2}  {}", x.t, x.text);
+                    }
+                    let v = serde_json::json!({
+                        "key": format!("{artist}|{title}"),
+                        "lines": l.iter().map(|x| serde_json::json!({"t": x.t, "text": x.text})).collect::<Vec<_>>(),
+                    });
+                    let _ = fs::write(app_dir().join("lyrics.json"), v.to_string());
+                    println!("wrote lyrics.json");
+                }
+                None => println!("no lyrics found"),
+            }
+        }
+        "--spectrum-test" => {
+            let spec = audio::start();
+            std::thread::sleep(Duration::from_millis(800));
+            println!("capture running: {}", spec.running.load(std::sync::atomic::Ordering::Relaxed));
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(400));
+                let b = spec.snapshot();
+                let peak = b.iter().cloned().fold(0.0f32, f32::max);
+                let avg: f32 = b.iter().sum::<f32>() / b.len() as f32;
+                println!(
+                    "peak={:.2} avg={:.2} low={:?} mid={:?} high={:?}",
+                    peak,
+                    avg,
+                    b.get(2).map(|v| (v * 100.0).round() / 100.0),
+                    b.get(16).map(|v| (v * 100.0).round() / 100.0),
+                    b.get(40).map(|v| (v * 100.0).round() / 100.0)
+                );
+            }
+        }
         "--fps-test" => {
             let mut fx = FpsView::default();
+            let spec = audio::start();
             let dir = app_dir();
             for i in 0..6 {
                 std::thread::sleep(Duration::from_millis(600));
@@ -1732,10 +1864,33 @@ fn main() -> Result<()> {
             let p = Painter::new()?;
             let cfg = load_config(Path::new(theme))?;
             let mut np = NowPlaying::default();
+            let spec_shot = audio::start();
+            std::thread::sleep(Duration::from_millis(700));
+            let sx_shot = spec_shot.snapshot();
+            let ly_shot = fs::read_to_string(app_dir().join("lyrics.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .map(|v| LyrState {
+                    key: v.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    lines: v
+                        .get("lines")
+                        .and_then(|x| x.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .map(|l| lyrics::Line {
+                                    t: l.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                    text: l.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .unwrap_or_default();
             np.poll_if_due(&app_dir());
             let wx = weather::read_config(&app_dir())
                 .and_then(|(lat, lon, unit, city)| weather::fetch(lat, lon, &city, &unit));
             let mut fx = FpsView::default();
+            let spec = audio::start();
             if let Ok(txt) = fs::read_to_string(app_dir().join("fps.json")) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
                     let n = v.get("fps").and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -1761,7 +1916,7 @@ fn main() -> Result<()> {
                 disk_total: 171.0,
                 uptime_s: 7200,
             };
-            let img = render(&cfg, &st, &Hist::new(), &p, &mut ImgCache::new(), &mut Anim::new(), &np, wx.as_ref(), &fx);
+            let img = render(&cfg, &st, &Hist::new(), &p, &mut ImgCache::new(), &mut Anim::new(), &np, wx.as_ref(), &fx, &sx_shot, &ly_shot);
             img.save(out)?;
             println!("wrote {out}");
         }
@@ -1773,7 +1928,7 @@ fn main() -> Result<()> {
             link.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
             let cfg = load_config(&theme_path).unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![] });
             let mut bcache = ImgCache::new();
-            let simple = render(&cfg, &Stats { cpu: 12.0, gpu: Some(3), gpu_temp: Some(39), mem_used: 8.0, mem_total: 48.0, disk_free: 66.0, disk_total: 171.0, uptime_s: 7200, ..Default::default() }, &Hist::new(), &p, &mut bcache, &mut Anim::new(), &NowPlaying::default(), None, &FpsView::default());
+            let simple = render(&cfg, &Stats { cpu: 12.0, gpu: Some(3), gpu_temp: Some(39), mem_used: 8.0, mem_total: 48.0, disk_free: 66.0, disk_total: 171.0, uptime_s: 7200, ..Default::default() }, &Hist::new(), &p, &mut bcache, &mut Anim::new(), &NowPlaying::default(), None, &FpsView::default(), &[0.0f32; audio::BANDS], &LyrState::default());
             let mut complex = RgbImage::new(W, H);
             for (x, y, px) in complex.enumerate_pixels_mut() {
                 let v = ((x * 7 + y * 13) % 255) as u8;
@@ -1848,10 +2003,36 @@ fn main() -> Result<()> {
             let mut imgmap: ImgCache = HashMap::new();
             let mut anim: Anim = HashMap::new();
             let mut np = NowPlaying::default();
+            let spec_shot = audio::start();
+            std::thread::sleep(Duration::from_millis(700));
+            let sx_shot = spec_shot.snapshot();
+            let ly_shot = fs::read_to_string(app_dir().join("lyrics.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .map(|v| LyrState {
+                    key: v.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    lines: v
+                        .get("lines")
+                        .and_then(|x| x.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .map(|l| lyrics::Line {
+                                    t: l.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                    text: l.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .unwrap_or_default();
             let mut wx: Option<weather::Wx> = None;
             let mut wx_last = Instant::now() - Duration::from_secs(3600);
             let mut wx_cfg_stamp: Option<SystemTime> = None;
             let mut fx = FpsView::default();
+            let spec = audio::start();
+            let mut ly = LyrState::default();
+            let mut ly_key = String::new();
+            let (lytx, lyrx) = std::sync::mpsc::channel::<(String, Option<Vec<lyrics::Line>>)>();
             let mut stats_last = Instant::now() - Duration::from_secs(5);
             let mut ocache: Option<(String, Option<Crop>, u32, Vec<PathBuf>)> = None;
             let mut ocache_img: Option<(String, Option<Crop>, RgbImage)> = None;
@@ -1873,6 +2054,42 @@ fn main() -> Result<()> {
                     push_hist(&mut hist, &st);
                     np.poll_if_due(&dir);
                     fx.poll(&dir);
+                    {
+                        let k = np.track.as_ref().map(|t| t.key()).unwrap_or_default();
+                        if k != ly_key {
+                            ly_key = k.clone();
+                            ly.lines.clear();
+                            if let Some(t) = np.track.as_ref() {
+                                let tx = lytx.clone();
+                                let (ti, ar, al, du) = (t.title.clone(), t.artist.clone(), t.album.clone(), t.len);
+                                std::thread::spawn(move || {
+                                    let r = lyrics::fetch(&ti, &ar, &al, du);
+                                    let _ = tx.send((k, r));
+                                });
+                                log_line("lyrics: lookup");
+                            }
+                        }
+                        while let Ok((k, r)) = lyrx.try_recv() {
+                            if k == ly_key {
+                                ly.key = k;
+                                ly.lines = r.unwrap_or_default();
+                                log_line(&format!("lyrics: {} lines", ly.lines.len()));
+                                let v = serde_json::json!({
+                                    "key": ly.key,
+                                    "lines": ly.lines.iter().map(|l| serde_json::json!({"t": l.t, "text": l.text})).collect::<Vec<_>>(),
+                                });
+                                let _ = fs::write(dir.join("lyrics.json"), v.to_string());
+                            }
+                        }
+                    }
+                    {
+                        let b = spec.snapshot();
+                        let v = serde_json::json!({
+                            "running": spec.running.load(std::sync::atomic::Ordering::Relaxed),
+                            "bands": b.iter().map(|x| (x * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
+                        });
+                        let _ = fs::write(dir.join("spectrum.json"), v.to_string());
+                    }
                     if let Some(stamp) = fs::metadata(dir.join(weather::CONFIG)).and_then(|m| m.modified()).ok() {
                         if Some(stamp) != wx_cfg_stamp {
                             wx_cfg_stamp = Some(stamp);
@@ -1967,7 +2184,7 @@ fn main() -> Result<()> {
                                         frame = image::imageops::resize(&frame, W, H, image::imageops::FilterType::Lanczos3);
                                     }
                                     apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
-                                    widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx);
+                                    widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
                                     let comp = apply_rotation(frame, rotate);
                                     let data = encode_capped(&comp, 220)?;
                                     if let Err(e) = l.send_jpeg(&data) {
@@ -2059,7 +2276,7 @@ fn main() -> Result<()> {
                         }
                     }
                                 apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
-                                widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx);
+                                widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
                                 let comp = apply_rotation(frame, rotate);
                                 let data = encode_capped(&comp, 240)?;
                                 if let Err(e) = l.send_jpeg(&data) {
@@ -2185,17 +2402,19 @@ fn main() -> Result<()> {
                                 theme_stamp_now = Some(now);
                             }
                         }
-                        let img = apply_rotation(render(&cfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx), rotate);
-                        let jpeg = encode_capped(&img, 200)?;
+                        let animated = cfg.widgets.iter().any(|w| w.kind == "spectrum");
+                        let bands_now = spec.snapshot();
+                        let img = apply_rotation(render(&cfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &bands_now, &ly), rotate);
+                        let jpeg = encode_capped(&img, if animated { 120 } else { 200 })?;
                         if let Err(e) = l.send_jpeg(&jpeg) {
                             log_line(&format!("send error: {e}"));
                             keep = false;
                         }
                         if last_status.elapsed() > Duration::from_secs(2) {
-                            write_status(&dir, "dashboard", 2.0, None);
+                            write_status(&dir, "dashboard", if animated { 20.0 } else { 2.0 }, None);
                             last_status = Instant::now();
                         }
-                        std::thread::sleep(Duration::from_millis(500));
+                        std::thread::sleep(Duration::from_millis(if animated { 45 } else { 500 }));
                     }
                 }
 

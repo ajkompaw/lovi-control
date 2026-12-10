@@ -743,7 +743,7 @@ impl App {
             match self.lcd_mode {
                 0 => {
                     painter.rect_filled(rect, 0.0, c32(&self.lcd_bg, egui::Color32::from_rgb(10, 14, 20)));
-                    paint_widgets(&painter, rect, &self.lcd_widgets, &self.designer.stats, &self.designer.hist, &self.designer.np, &self.designer.wx, &self.designer.fpsv);
+                    paint_widgets(&painter, rect, &self.lcd_widgets, &self.designer.stats, &self.designer.hist, &self.designer.np, &self.designer.wx, &self.designer.fpsv, &self.designer.specv, &self.designer.lyrv);
                 }
                 _ => {
                     let texture = if self.lcd_mode == 2 { self.live_tex.as_ref() } else { self.tex.as_ref() };
@@ -1130,6 +1130,12 @@ struct W {
     days: Option<i32>,
     #[serde(default)]
     show_graph: Option<bool>,
+    #[serde(default)]
+    bars: Option<i32>,
+    #[serde(default)]
+    style: Option<String>,
+    #[serde(default)]
+    lines: Option<i32>,
 }
 
 fn lerp32(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
@@ -1237,6 +1243,8 @@ struct Designer {
     wx_city: String,
     wx_unit: String,
     fpsv: serde_json::Value,
+    specv: serde_json::Value,
+    lyrv: serde_json::Value,
 }
 
 fn be16(d: &[u8], o: usize) -> u16 {
@@ -1420,6 +1428,8 @@ impl Designer {
             wx_city: String::new(),
             wx_unit: "C".into(),
             fpsv: serde_json::Value::Null,
+            specv: serde_json::Value::Null,
+            lyrv: serde_json::Value::Null,
         };
         if let Ok(txt) = std::fs::read_to_string(app_dir().join("themes").join("custom.json")) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
@@ -1501,6 +1511,16 @@ impl Designer {
             if let Ok(txt) = std::fs::read_to_string(app_dir().join("fps.json")) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
                     self.fpsv = v;
+                }
+            }
+            if let Ok(txt) = std::fs::read_to_string(app_dir().join("spectrum.json")) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                    self.specv = v;
+                }
+            }
+            if let Ok(txt) = std::fs::read_to_string(app_dir().join("lyrics.json")) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                    self.lyrv = v;
                 }
             }
             let key = std::fs::metadata(app_dir().join("np-art.png"))
@@ -1624,6 +1644,9 @@ impl Designer {
             art_size: None,
             days: None,
             show_graph: None,
+            bars: None,
+            style: None,
+            lines: None,
         };
         match kind {
             "text" => {
@@ -1668,6 +1691,28 @@ impl Designer {
                 w.w = 180;
                 w.h = 46;
                 w.size = 34.0;
+            }
+            "lyrics" => {
+                w.w = 440;
+                w.h = 140;
+                w.x = 20;
+                w.y = 300;
+                w.lines = Some(3);
+                w.value_size = Some(26.0);
+                w.label_size = Some(18.0);
+                w.color = Some("#FFFFFF".into());
+                w.label_color = Some("#7E8A99".into());
+            }
+            "spectrum" => {
+                w.w = 440;
+                w.h = 170;
+                w.x = 20;
+                w.y = 60;
+                w.bars = Some(48);
+                w.style = Some("bars".into());
+                w.gradient = Some(true);
+                w.color = Some("#00E28C".into());
+                w.gradient_color = Some("#22D3EE".into());
             }
             "fps" => {
                 w.w = 200;
@@ -1824,6 +1869,113 @@ impl Designer {
                                 [r.min + egui::vec2(0.0, fsz * 1.12), r.min + egui::vec2(wpx, fsz * 1.12)],
                                 egui::Stroke::new(1.0, col),
                             );
+                        }
+                    }
+                    "lyrics" => {
+                        let a = w.opacity.unwrap_or(1.0);
+                        let n = w.lines.unwrap_or(3).clamp(1, 8) as usize;
+                        let lines: Vec<(f64, String)> = self
+                            .lyrv
+                            .get("lines")
+                            .and_then(|x| x.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .map(|l| {
+                                        (
+                                            l.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                            l.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let pos = self.np.get("pos").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let tcol = c32a(&w.color, egui::Color32::WHITE, a);
+                        let lcol = c32a(&w.label_color.clone().or_else(|| w.color.clone()), MUTED, a);
+                        let asz = w.value_size.unwrap_or((r.height() * 0.17).max(9.0));
+                        let isz = w.label_size.unwrap_or((asz * 0.78).max(8.0));
+                        let gap = (asz * 0.30).max(2.0);
+                        let fam = fams[i].clone();
+                        let pc = painter.with_clip_rect(r);
+                        if lines.is_empty() {
+                            let msg = w.text.clone().unwrap_or_else(|| "No lyrics".into());
+                            pc.text(r.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::new(isz, fam), lcol);
+                        } else {
+                            let mut cur = 0usize;
+                            for (k, (t, _)) in lines.iter().enumerate() {
+                                if *t <= pos + 0.05 {
+                                    cur = k;
+                                } else {
+                                    break;
+                                }
+                            }
+                            let before = n.saturating_sub(1) / 2;
+                            let synced = lines.first().map(|l| l.0 >= 0.0).unwrap_or(false);
+                            let start = if synced { cur.saturating_sub(before) } else { 0 };
+                            let end = (start + n).min(lines.len());
+                            let mut yy = r.center().y - asz / 2.0 - (cur.saturating_sub(start)) as f32 * (isz + gap);
+                            for li in start..end {
+                                let active = synced && li == cur;
+                                let sz = if active { asz } else { isz };
+                                let col = if active { tcol } else { lcol };
+                                pc.text(
+                                    egui::pos2(r.center().x, yy),
+                                    egui::Align2::CENTER_TOP,
+                                    &lines[li].1,
+                                    egui::FontId::new(sz, fam.clone()),
+                                    col,
+                                );
+                                yy += sz + gap;
+                            }
+                        }
+                    }
+                    "spectrum" => {
+                        let a = w.opacity.unwrap_or(1.0);
+                        let bands: Vec<f32> = self
+                            .specv
+                            .get("bands")
+                            .and_then(|x| x.as_array())
+                            .map(|arr| arr.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect())
+                            .unwrap_or_default();
+                        let n = w.bars.unwrap_or(32).clamp(4, 64) as usize;
+                        let mirror = w.style.as_deref() == Some("mirror");
+                        let c1 = c32a(&w.color, ACCENT, a);
+                        let c2 = c32a(&w.gradient_color.clone().or_else(|| w.color.clone()), ACCENT, a);
+                        let src_n = bands.len().max(1);
+                        let gap = if r.width() / n as f32 >= 6.0 { 1.0 } else { 0.0 };
+                        let bw = (r.width() / n as f32 - gap).max(1.0);
+                        let grad = w.gradient.unwrap_or(true);
+                        for i in 0..n {
+                            let bi = (i * src_n / n).min(src_n - 1);
+                            let v = bands.get(bi).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                            let bx = r.min.x + i as f32 * (bw + gap);
+                            if bx >= r.max.x {
+                                break;
+                            }
+                            let bh = (v * r.height()).max(1.0);
+                            let (top, bot) = if mirror {
+                                let cy = r.center().y;
+                                (cy - bh / 2.0, cy + bh / 2.0)
+                            } else {
+                                (r.max.y - bh, r.max.y)
+                            };
+                            let bar = egui::Rect::from_min_max(
+                                egui::pos2(bx, top),
+                                egui::pos2((bx + bw).min(r.max.x), bot),
+                            );
+                            if grad {
+                                let mut mesh = egui::Mesh::default();
+                                let base = mesh.vertices.len() as u32;
+                                mesh.colored_vertex(bar.left_bottom(), c1);
+                                mesh.colored_vertex(bar.right_bottom(), c1);
+                                mesh.colored_vertex(bar.right_top(), c2);
+                                mesh.colored_vertex(bar.left_top(), c2);
+                                mesh.add_triangle(base, base + 1, base + 2);
+                                mesh.add_triangle(base, base + 2, base + 3);
+                                painter.add(egui::Shape::mesh(mesh));
+                            } else {
+                                painter.rect_filled(bar, 0.0, c1);
+                            }
                         }
                     }
                     "fps" => {
@@ -2334,6 +2486,8 @@ if self.sel == Some(i) {
                         ("Music", "nowplaying"),
                         ("Weather", "weather"),
                         ("FPS", "fps"),
+                        ("Spectrum", "spectrum"),
+                        ("Lyrics", "lyrics"),
                     ] {
                         if ui.button(label).clicked() {
                             self.add(k);
@@ -2455,6 +2609,28 @@ if self.sel == Some(i) {
                                     }
                                 }
                                 ui.end_row();
+                            }
+                            if kind == "lyrics" {
+                                ui.label("lines"); ui.add(egui::DragValue::new(w.lines.get_or_insert(3)).range(1..=8)); ui.end_row();
+                                ui.label("active size"); ui.add(egui::DragValue::new(w.value_size.get_or_insert(26.0)).range(8.0..=72.0)); ui.end_row();
+                                ui.label("other size"); ui.add(egui::DragValue::new(w.label_size.get_or_insert(18.0)).range(6.0..=48.0)); ui.end_row();
+                                ui.label("fallback"); ui.text_edit_singleline(w.text.get_or_insert_with(|| "No lyrics".into())); ui.end_row();
+                            }
+                            if kind == "spectrum" {
+                                ui.label("bars"); ui.add(egui::DragValue::new(w.bars.get_or_insert(32)).range(4..=64)); ui.end_row();
+                                ui.label("style");
+                                let mut st = w.style.clone().unwrap_or_else(|| "bars".into());
+                                egui::ComboBox::from_id_salt("specst").selected_text(st.clone()).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut st, "bars".to_string(), "Bars");
+                                    ui.selectable_value(&mut st, "mirror".to_string(), "Mirror");
+                                });
+                                w.style = Some(st);
+                                ui.end_row();
+                                ui.label("gradient");
+                                let mut g = w.gradient.unwrap_or(true);
+                                if ui.checkbox(&mut g, "on").changed() { w.gradient = Some(g); }
+                                ui.end_row();
+                                color_row(ui, "to color", &mut w.gradient_color);
                             }
                             if kind == "fps" {
                                 ui.label("number size"); ui.add(egui::DragValue::new(w.value_size.get_or_insert(64.0)).range(10.0..=200.0)); ui.end_row();
@@ -2667,7 +2843,7 @@ if self.sel == Some(i) {
                                     "disk_free": 66.0, "disk_pct": 61.0, "uptime": 7200.0
                                 });
                                 let inner = egui::Rect::from_min_max(rect.min + egui::vec2(2.0, 2.0), egui::pos2(rect.max.x - 2.0, rect.max.y - 20.0));
-                                paint_widgets(&p, inner, ws, &sample, &self.hist, &self.np, &self.wx, &self.fpsv);
+                                paint_widgets(&p, inner, ws, &sample, &self.hist, &self.np, &self.wx, &self.fpsv, &self.specv, &self.lyrv);
                             }
                             let strip = egui::Rect::from_min_max(
                                 egui::pos2(rect.min.x + 2.0, rect.max.y - 20.0),
@@ -2831,6 +3007,8 @@ fn paint_widgets(
     np: &serde_json::Value,
     wx: &serde_json::Value,
     fpsv: &serde_json::Value,
+    specv: &serde_json::Value,
+    lyrv: &serde_json::Value,
 ) {
     let s = rect.width() / 480.0;
     let m = |x: i32, y: i32, w: i32, h: i32| {
@@ -2858,6 +3036,101 @@ fn paint_widgets(
                     _ => w.text.clone().unwrap_or_default(),
                 };
                 painter.text(rr.min, egui::Align2::LEFT_TOP, txt, egui::FontId::proportional(fsz), c32a(&w.color, egui::Color32::WHITE, op));
+            }
+            "lyrics" => {
+                let n = w.lines.unwrap_or(3).clamp(1, 8) as usize;
+                let lines: Vec<(f64, String)> = lyrv
+                    .get("lines")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|l| {
+                                (
+                                    l.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                    l.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let pos = np.get("pos").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let tcol = c32a(&w.color, egui::Color32::WHITE, op);
+                let lcol = c32a(&w.label_color.clone().or_else(|| w.color.clone()), MUTED, op);
+                let asz = (w.value_size.unwrap_or(26.0) * s).max(7.0);
+                let isz = (w.label_size.unwrap_or(18.0) * s).max(6.0);
+                let gap = (asz * 0.30).max(2.0);
+                let pc = painter.with_clip_rect(rr);
+                if lines.is_empty() {
+                    pc.text(rr.center(), egui::Align2::CENTER_CENTER, w.text.clone().unwrap_or_else(|| "No lyrics".into()), egui::FontId::proportional(isz), lcol);
+                } else {
+                    let mut cur = 0usize;
+                    for (k, (t, _)) in lines.iter().enumerate() {
+                        if *t <= pos + 0.05 {
+                            cur = k;
+                        } else {
+                            break;
+                        }
+                    }
+                    let before = n.saturating_sub(1) / 2;
+                    let synced = lines.first().map(|l| l.0 >= 0.0).unwrap_or(false);
+                    let start = if synced { cur.saturating_sub(before) } else { 0 };
+                    let end = (start + n).min(lines.len());
+                    let mut yy = rr.center().y - asz / 2.0 - (cur.saturating_sub(start)) as f32 * (isz + gap);
+                    for li in start..end {
+                        let active = synced && li == cur;
+                        let sz = if active { asz } else { isz };
+                        let col = if active { tcol } else { lcol };
+                        pc.text(egui::pos2(rr.center().x, yy), egui::Align2::CENTER_TOP, &lines[li].1, egui::FontId::proportional(sz), col);
+                        yy += sz + gap;
+                    }
+                }
+            }
+            "spectrum" => {
+                let bands: Vec<f32> = specv
+                    .get("bands")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect())
+                    .unwrap_or_default();
+                let n = w.bars.unwrap_or(32).clamp(4, 64) as usize;
+                let mirror = w.style.as_deref() == Some("mirror");
+                let c1 = c32a(&w.color, ACCENT, op);
+                let c2 = c32a(&w.gradient_color.clone().or_else(|| w.color.clone()), ACCENT, op);
+                let src_n = bands.len().max(1);
+                let gap = if rr.width() / n as f32 >= 6.0 * s { 1.0 * s } else { 0.0 };
+                let bw = (rr.width() / n as f32 - gap).max(1.0);
+                let grad = w.gradient.unwrap_or(true);
+                for i in 0..n {
+                    let bi = (i * src_n / n).min(src_n - 1);
+                    let v = bands.get(bi).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    let bx = rr.min.x + i as f32 * (bw + gap);
+                    if bx >= rr.max.x {
+                        break;
+                    }
+                    let bh = (v * rr.height()).max(1.0);
+                    let (top, bot) = if mirror {
+                        let cy = rr.center().y;
+                        (cy - bh / 2.0, cy + bh / 2.0)
+                    } else {
+                        (rr.max.y - bh, rr.max.y)
+                    };
+                    let bar = egui::Rect::from_min_max(
+                        egui::pos2(bx, top),
+                        egui::pos2((bx + bw).min(rr.max.x), bot),
+                    );
+                    if grad {
+                        let mut mesh = egui::Mesh::default();
+                        let base = mesh.vertices.len() as u32;
+                        mesh.colored_vertex(bar.left_bottom(), c1);
+                        mesh.colored_vertex(bar.right_bottom(), c1);
+                        mesh.colored_vertex(bar.right_top(), c2);
+                        mesh.colored_vertex(bar.left_top(), c2);
+                        mesh.add_triangle(base, base + 1, base + 2);
+                        mesh.add_triangle(base, base + 2, base + 3);
+                        painter.add(egui::Shape::mesh(mesh));
+                    } else {
+                        painter.rect_filled(bar, 0.0, c1);
+                    }
+                }
             }
             "fps" => {
                 let shown = fpsv.get("fps").and_then(|x| x.as_f64()).unwrap_or(0.0);

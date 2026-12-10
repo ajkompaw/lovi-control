@@ -50,7 +50,7 @@ pub fn http(url: &str) -> Option<String> {
     }
 }
 
-fn enc(s: &str) -> String {
+pub fn enc(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         match b {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- **Audio spectrum** widget: WASAPI loopback capture of the default output device, 1024-point FFT, 48 log-spaced bands, 4–64 bars, vertical or mirrored, optional gradient. Dashboards containing a spectrum widget render at 20 fps (2 fps otherwise).
+- **Synced lyrics** widget: LRCLIB lookup with `get` → `search` fallback, LRC parsing, active line follows the interpolated player position, 1–8 lines visible; plain lyrics are shown statically when the database has no timings.
+- Designer: Spectrum and Lyrics widgets with live previews (bands come from `spectrum.json`, lyrics from `lyrics.json`).
+- Fixed mojibake labels (`480 x 480`, `LCD: dashboard - 2 fps`, `30-60 s`).
+- GUI remembers the last tab.
+- Diagnostics: `--spectrum-test`, `--lyrics-test`, `--fps-test`, `--wx-test`, `--np-test`, `--render <theme> <out.png>`.
+
 ## 0.1.0 — first public release
 
 - Native Rust daemon for the LOVINGCOOL / TXW818 480×480 USB LCD (`33C3:7791`, CDC serial, 2 Mbaud).
