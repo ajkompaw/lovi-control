@@ -1,14 +1,24 @@
 # Changelog
 
+## 0.3.8
+
+- **Layer list is now a real reorder surface.** Rows are 32 px, numbered 1-N, each with a grip handle on the left. Seven rows fit before scrolling.
+- **Snapping while you drag.** The insertion point comes from row centres, so it lands in a gap between rows; it draws a 2 px mint line with a dot at that gap while the drag is held.
+- **Drop confirmation.** The moved row flashes a mint outline for ~0.9 s and stays selected, so you can see where it landed.
+- Hover tints a row, the selected row has a mint edge bar, and the hint explains how to reorder.
+
+## 0.3.7
+
+- **Apply to LCD is now in the Design view**, pinned to the top row next to Add widget, so it is reachable without scrolling past a long property list. Theme name and Save stay at the bottom of the inspector.
+
 ## 0.3.6
 
-- **Fixed the video jumping 180° after "Apply to LCD".** Video mode and overlay mode both extracted frames into the same `frames\` folder while keeping separate caches keyed only by path/crop/fps. Playing the video, then applying a theme, meant the overlay reused its stale key, skipped re-extraction, and read frames that had already been rotated by the video pipeline — then rotated them again at composite. Each mode now owns its cache (`frames-video\`, `frames-overlay\`).
+- **Fixed the video jumping 180 degrees after "Apply to LCD".** Video mode and overlay mode both extracted frames into the same `frames\` folder while keeping separate caches keyed only by path/crop/fps. Playing the video, then applying a theme, meant the overlay reused its stale key, skipped re-extraction, and read frames that had already been rotated by the video pipeline, then rotated them again at composite. Each mode now owns its cache (`frames-video\`, `frames-overlay\`).
 
 ## 0.3.5
 
-- New built-in theme **`paper`**: a light, minimalist dashboard on a paper-white ground — huge clock, long date, three metric rows with hairline rules, mono figures and a single mint bar as the only accent. No gradients, no rings, no glow.
+- New built-in theme **`paper`**: a light, minimalist dashboard on a paper-white ground with a huge clock, long date, three metric rows with hairline rules, mono figures and a single mint bar as the only accent.
 - `paper` is selectable everywhere the built-ins are (LCD tab, Media tab, daemon `--theme paper`) and is hidden from the user-theme gallery, like the other built-ins.
-
 ## 0.3.4
 
 - **FPS reading corrected for RTSS's rolling window.** RTSS does not expose a cumulative frame counter: each entry holds `dwFrames` for the window `dwTime0..dwTime1` (~1 s), and the window then resets. The previous delta-based sampler therefore saw resets and reported garbage (20 fps for a 200 fps game).

@@ -1453,6 +1453,7 @@ struct Designer {
     img_tex: HashMap<String, egui::TextureHandle>,
     status: String,
     list_drag: Option<usize>,
+    list_flash: Option<(usize, Instant)>,
     scrim: f32,
     anim: HashMap<String, f32>,
     theme_name: String,
@@ -1639,6 +1640,7 @@ impl Designer {
             img_tex: HashMap::new(),
             status: String::new(),
             list_drag: None,
+            list_flash: None,
             scrim: 0.45,
             anim: HashMap::new(),
             theme_name: "custom".into(),
@@ -2863,6 +2865,10 @@ if self.sel == Some(i) {
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, "Apply to LCD").clicked() {
+                            self.apply(path, crop, is_video, fps);
+                        }
+                        ui.add_space(10.0);
                         ui.label(
                             egui::RichText::new(format!("{} widgets", self.widgets.len()))
                                 .size(11.0)
@@ -2871,7 +2877,7 @@ if self.sel == Some(i) {
                     });
                 });
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(150.0).drag_to_scroll(false).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(238.0).drag_to_scroll(false).show(ui, |ui| {
                     let labels: Vec<String> = (0..self.widgets.len())
                         .map(|i| {
                             let kind = {
@@ -2881,66 +2887,153 @@ if self.sel == Some(i) {
                                     None => String::new(),
                                 }
                             };
-                            {
-                                let detail = self.widgets[i]
-                                    .metric
-                                    .clone()
-                                    .or_else(|| self.widgets[i].text.clone())
-                                    .unwrap_or_default();
-                                if detail.is_empty() {
-                                    kind
-                                } else {
-                                    format!("{}  -  {}", kind, detail)
-                                }
+                            let detail = self.widgets[i]
+                                .metric
+                                .clone()
+                                .or_else(|| self.widgets[i].text.clone())
+                                .unwrap_or_default();
+                            if detail.is_empty() {
+                                kind
+                            } else {
+                                format!("{}  -  {}", kind, detail)
                             }
                         })
                         .collect();
                     let sel_now = self.sel;
+                    let flash = self.list_flash;
                     let mut clicked: Option<usize> = None;
+                    let mut drag_id: Option<usize> = None;
                     let mut rects: Vec<egui::Rect> = Vec::new();
-                    let (_r, dropped) = ui.dnd_drop_zone::<usize, _>(egui::Frame::none().fill(egui::Color32::TRANSPARENT), |ui| {
-                        for i in 0..labels.len() {
-                            let inner = ui.dnd_drag_source(egui::Id::new(("wdrag", i)), i, |ui| {
-                                let (rect, response) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 28.0),
-                                    egui::Sense::click(),
+                    let (_r, dropped) = ui.dnd_drop_zone::<usize, _>(
+                        egui::Frame::none().fill(egui::Color32::TRANSPARENT),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for i in 0..labels.len() {
+                                let inner = ui.dnd_drag_source(
+                                    egui::Id::new(("wdrag", i)),
+                                    i,
+                                    |ui| {
+                                        let (rect, response) = ui.allocate_exact_size(
+                                            egui::vec2(ui.available_width(), 32.0),
+                                            egui::Sense::click(),
+                                        );
+                                        let selected = sel_now == Some(i);
+                                        let bg = if selected {
+                                            RAISED
+                                        } else if response.hovered() {
+                                            egui::Color32::from_rgb(22, 26, 30)
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        };
+                                        let p = ui.painter();
+                                        p.rect_filled(rect, 6.0, bg);
+                                        if selected {
+                                            p.rect_filled(
+                                                egui::Rect::from_min_size(
+                                                    rect.left_top() + egui::vec2(0.0, 6.0),
+                                                    egui::vec2(2.0, 20.0),
+                                                ),
+                                                1.0,
+                                                ACCENT,
+                                            );
+                                        }
+                                        // grip
+                                        let gx = rect.left() + 10.0;
+                                        let gy = rect.center().y;
+                                        for k in -1..=1 {
+                                            p.line_segment(
+                                                [
+                                                    egui::pos2(gx, gy + k as f32 * 4.0),
+                                                    egui::pos2(gx + 6.0, gy + k as f32 * 4.0),
+                                                ],
+                                                egui::Stroke::new(1.0, MUTED),
+                                            );
+                                        }
+                                        // number
+                                        p.text(
+                                            egui::pos2(rect.left() + 24.0, rect.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            format!("{:>2}", i + 1),
+                                            egui::FontId::monospace(11.0),
+                                            MUTED,
+                                        );
+                                        p.text(
+                                            egui::pos2(rect.left() + 46.0, rect.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            &labels[i],
+                                            egui::FontId::proportional(12.5),
+                                            if selected { TEXT } else { SUB },
+                                        );
+                                        if let Some((fi, at)) = flash {
+                                            if fi == i && at.elapsed() < Duration::from_millis(900) {
+                                                p.rect_stroke(
+                                                    rect,
+                                                    6.0,
+                                                    egui::Stroke::new(1.0, ACCENT),
+                                                );
+                                            }
+                                        }
+                                        (rect, response)
+                                    },
                                 );
-                                let bg = if sel_now == Some(i) {
-                                    RAISED
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                };
-                                ui.painter().rect_filled(rect, 0.0, bg);
-                                ui.painter().text(
-                                    rect.left_center() + egui::vec2(10.0, 0.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    &labels[i],
-                                    egui::FontId::proportional(12.5),
-                                    TEXT,
-                                );
-                                (rect, response)
-                            });
-                            rects.push(inner.inner.0);
-                            if inner.inner.1.clicked() {
-                                clicked = Some(i);
+                                rects.push(inner.inner.0);
+                                if inner.inner.1.clicked() {
+                                    clicked = Some(i);
+                                }
+                                if ui.ctx().is_being_dragged(egui::Id::new(("wdrag", i))) {
+                                    drag_id = Some(i);
+                                }
                             }
-                        }
-                    });
+                        },
+                    );
                     if let Some(c) = clicked {
                         self.sel = Some(c);
                     }
+                    // insertion marker, snapped to the nearest gap between rows
+                    if drag_id.is_some() {
+                        if let Some(pos) = ui.input(|x| x.pointer.latest_pos()) {
+                            if !rects.is_empty() {
+                                let idx = rects
+                                    .iter()
+                                    .position(|r| pos.y < r.center().y)
+                                    .unwrap_or(rects.len());
+                                let y = if idx < rects.len() {
+                                    rects[idx].top() - 1.0
+                                } else {
+                                    rects.last().map(|r| r.bottom() - 1.0).unwrap_or(0.0)
+                                };
+                                let x0 = rects[0].left();
+                                let x1 = rects[0].right();
+                                let p = ui.painter();
+                                p.rect_filled(
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(x0 - 4.0, y - 1.0),
+                                        egui::pos2(x1 + 4.0, y + 1.0),
+                                    ),
+                                    1.0,
+                                    ACCENT,
+                                );
+                                p.circle_filled(egui::pos2(x0 - 8.0, y), 3.0, ACCENT);
+                            }
+                        }
+                    }
                     if let Some(src) = dropped {
                         let from = *src;
-                        if let Some(pos) = ui.input(|x| x.pointer.latest_pos()) {
-                            for (j, r) in rects.iter().enumerate() {
-                                if r.contains(pos) && j != from {
-                                    let w = self.widgets.remove(from);
-                                    let to = if from < j { j - 1 } else { j };
-                                    self.widgets.insert(to, w);
-                                    self.sel = Some(to);
-                                    break;
-                                }
-                            }
+                        let to = if let Some(pos) = ui.input(|x| x.pointer.latest_pos()) {
+                            let idx = rects
+                                .iter()
+                                .position(|r| pos.y < r.center().y)
+                                .unwrap_or(rects.len());
+                            if from < idx { idx - 1 } else { idx }
+                        } else {
+                            from
+                        };
+                        let to = to.min(self.widgets.len().saturating_sub(1));
+                        if to != from {
+                            let w = self.widgets.remove(from);
+                            self.widgets.insert(to, w);
+                            self.sel = Some(to);
+                            self.list_flash = Some((to, Instant::now()));
                         }
                     }
                 });
@@ -3199,10 +3292,20 @@ if self.sel == Some(i) {
                     ui.label(egui::RichText::new("Background dim").size(11.0).color(MUTED));
                     ui.add(egui::Slider::new(&mut self.scrim, 0.0..=0.9).show_value(true));
                 });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Theme").size(11.0).color(MUTED));
+                    ui.add(egui::TextEdit::singleline(&mut self.theme_name).desired_width(130.0));
+                    if ghost_button(ui, "Save").clicked() {
+                        self.save();
+                    }
+                });
                 if !self.status.is_empty() {
+                    ui.add_space(6.0);
                     ui.label(egui::RichText::new(&self.status).size(11.0).color(MUTED));
                 }
-                ui.label(egui::RichText::new("Drag to move, corner handle to resize").size(11.0).color(MUTED));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Drag a layer by its grip · drag the canvas to move · corner handle resizes").size(11.0).color(MUTED));
             });
         });
     }
