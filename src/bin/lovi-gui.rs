@@ -560,6 +560,7 @@ impl App {
             "lcd_mode": self.lcd_mode,
             "lcd_theme": self.lcd_theme,
             "tab": self.tab,
+            "dview": self.designer.view,
         });
         let _ = std::fs::write(app_dir().join("gui-state.json"), v.to_string());
     }
@@ -575,6 +576,9 @@ impl App {
                 }
                 if let Some(t) = v.get("tab").and_then(|x| x.as_u64()) {
                     self.tab = (t as usize).min(2);
+                }
+                if let Some(d) = v.get("dview").and_then(|x| x.as_u64()) {
+                    self.designer.view = (d as usize).min(1);
                 }
                 if let Some(m) = v.get("lcd_mode").and_then(|x| x.as_u64()) {
                     self.lcd_mode = m as usize;
@@ -1466,6 +1470,7 @@ struct Designer {
     wx: serde_json::Value,
     wx_city: String,
     wx_unit: String,
+    view: usize,
     fpsv: serde_json::Value,
     specv: serde_json::Value,
     lyrv: serde_json::Value,
@@ -1651,6 +1656,7 @@ impl Designer {
             wx: serde_json::Value::Null,
             wx_city: String::new(),
             wx_unit: "C".into(),
+            view: 0,
             fpsv: serde_json::Value::Null,
             specv: serde_json::Value::Null,
             lyrv: serde_json::Value::Null,
@@ -1994,8 +2000,134 @@ impl Designer {
         self.sel = Some(self.widgets.len() - 1);
     }
 
+    fn themes_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: Option<&Path>,
+        crop: Option<Crop>,
+        is_video: bool,
+        fps: u32,
+    ) {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Theme name").size(11.0).color(MUTED));
+            ui.add(egui::TextEdit::singleline(&mut self.theme_name).desired_width(170.0));
+            if ghost_button(ui, "Save theme").clicked() {
+                self.save();
+            }
+            ui.add_space(6.0);
+            if primary_button(ui, "Apply to LCD").clicked() {
+                self.apply(path, crop, is_video, fps);
+            }
+        });
+        if !self.status.is_empty() {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(&self.status).size(11.0).color(MUTED));
+        }
+        ui.add_space(18.0);
+        let names = self.theme_files.clone();
+        let cache = self.theme_cache.clone();
+        if names.is_empty() {
+            ui.label(
+                egui::RichText::new("No saved themes yet. Name the current layout and save it.")
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("themespage")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let tile = 196.0;
+                    for name in names {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(tile, tile), egui::Sense::click());
+                        {
+                            let p = ui.painter_at(rect);
+                            p.rect_filled(rect, 8.0, egui::Color32::from_rgb(10, 12, 14));
+                            if let Some((bg, _scrim, ws)) = cache.get(&name) {
+                                p.rect_filled(
+                                    rect.shrink(1.0),
+                                    8.0,
+                                    c32(bg, egui::Color32::from_rgb(10, 14, 20)),
+                                );
+                                let sample = serde_json::json!({
+                                    "cpu": 42.0, "cpu_temp": 44.0, "gpu": 55.0, "gpu_temp": 52.0,
+                                    "ram_used": 18.0, "ram_total": 48.0, "ram_pct": 38.0,
+                                    "disk_free": 66.0, "disk_pct": 61.0, "uptime": 7200.0
+                                });
+                                let inner = egui::Rect::from_min_max(
+                                    rect.min + egui::vec2(1.0, 1.0),
+                                    egui::pos2(rect.max.x - 1.0, rect.max.y - 26.0),
+                                );
+                                paint_widgets(
+                                    &p,
+                                    inner,
+                                    ws,
+                                    &sample,
+                                    &self.hist,
+                                    &self.np,
+                                    &self.wx,
+                                    &self.fpsv,
+                                    &self.specv,
+                                    &self.lyrv,
+                                );
+                            }
+                            let strip = egui::Rect::from_min_max(
+                                egui::pos2(rect.min.x + 1.0, rect.max.y - 26.0),
+                                egui::pos2(rect.max.x - 1.0, rect.max.y - 1.0),
+                            );
+                            p.rect_filled(strip, 6.0, egui::Color32::from_black_alpha(210));
+                            p.text(
+                                strip.center(),
+                                egui::Align2::CENTER_CENTER,
+                                &name,
+                                egui::FontId::proportional(12.0),
+                                TEXT,
+                            );
+                            if self.theme_name == name {
+                                p.rect_stroke(rect.shrink(1.0), 8.0, egui::Stroke::new(1.5, ACCENT));
+                            } else if resp.hovered() {
+                                p.rect_stroke(rect.shrink(1.0), 8.0, egui::Stroke::new(1.0, LINE));
+                            }
+                        }
+                        if resp.clicked() {
+                            self.load_theme(&name);
+                            self.view = 0;
+                        }
+                    }
+                });
+            });
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, src: Option<&RgbImage>, crop: Option<Crop>, path: Option<&Path>, is_video: bool, fps: u32, src_w: u32, src_h: u32, live_tex: Option<&egui::TextureHandle>) {
         self.tick(ctx);
+
+        ui.horizontal(|ui| {
+            for (v, label) in [(0usize, "Design"), (1, "Themes")] {
+                let sel = self.view == v;
+                let btn = egui::Button::new(
+                    egui::RichText::new(label).size(12.0).color(if sel { TEXT } else { SUB }),
+                )
+                .fill(if sel { RAISED } else { egui::Color32::TRANSPARENT })
+                .stroke(if sel {
+                    egui::Stroke::new(1.0, LINE)
+                } else {
+                    egui::Stroke::NONE
+                })
+                .min_size(egui::vec2(84.0, 28.0));
+                if ui.add(btn).clicked() {
+                    self.view = v;
+                }
+            }
+        });
+        ui.add_space(14.0);
+        if self.view == 1 {
+            self.themes_view(ui, path, crop, is_video, fps);
+            return;
+        }
 
         // background preview (media + crop), 480x480
         let disp_crop = crop.map(|c| {
@@ -3067,57 +3199,7 @@ if self.sel == Some(i) {
                     ui.label(egui::RichText::new("Background dim").size(11.0).color(MUTED));
                     ui.add(egui::Slider::new(&mut self.scrim, 0.0..=0.9).show_value(true));
                 });
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Theme name").size(11.0).color(MUTED));
-                    ui.add(egui::TextEdit::singleline(&mut self.theme_name).desired_width(120.0));
-                    if ghost_button(ui, "Save").clicked() {
-                        self.save();
-                    }
-                    if primary_button(ui, "Apply to LCD").clicked() {
-                        self.apply(path, crop, is_video, fps);
-                    }
-                });
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("Themes").size(11.0).color(MUTED));
-                egui::ScrollArea::vertical().id_salt("gallery").max_height(300.0).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let names = self.theme_files.clone();
-                        let cache = self.theme_cache.clone();
-                        for name in names {
-                            let (rect, resp) = ui.allocate_exact_size(egui::vec2(132.0, 132.0), egui::Sense::click());
-                            let p = ui.painter_at(rect);
-                            p.rect_filled(rect, 3.0, egui::Color32::from_rgb(8, 11, 15));
-                            if let Some((bg, _scrim, ws)) = cache.get(&name) {
-                                p.rect_filled(rect.shrink(2.0), 2.0, c32(bg, egui::Color32::from_rgb(10, 14, 20)));
-                                let sample = serde_json::json!({
-                                    "cpu": 42.0, "cpu_temp": 44.0, "gpu": 55.0, "gpu_temp": 52.0,
-                                    "ram_used": 18.0, "ram_total": 48.0, "ram_pct": 38.0,
-                                    "disk_free": 66.0, "disk_pct": 61.0, "uptime": 7200.0
-                                });
-                                let inner = egui::Rect::from_min_max(rect.min + egui::vec2(2.0, 2.0), egui::pos2(rect.max.x - 2.0, rect.max.y - 20.0));
-                                paint_widgets(&p, inner, ws, &sample, &self.hist, &self.np, &self.wx, &self.fpsv, &self.specv, &self.lyrv);
-                            }
-                            let strip = egui::Rect::from_min_max(
-                                egui::pos2(rect.min.x + 2.0, rect.max.y - 20.0),
-                                egui::pos2(rect.max.x - 2.0, rect.max.y - 2.0),
-                            );
-                            p.rect_filled(strip, 2.0, egui::Color32::from_black_alpha(200));
-                            p.text(
-                                strip.center(),
-                                egui::Align2::CENTER_CENTER,
-                                &name,
-                                egui::FontId::proportional(11.0),
-                                egui::Color32::WHITE,
-                            );
-                            if self.theme_name == name {
-                                p.rect_stroke(rect, 3.0, egui::Stroke::new(2.0, ACCENT));
-                            }
-                            if resp.clicked() {
-                                self.load_theme(&name);
-                            }
-                        }
-                    });
-                });                if !self.status.is_empty() {
+                if !self.status.is_empty() {
                     ui.label(egui::RichText::new(&self.status).size(11.0).color(MUTED));
                 }
                 ui.label(egui::RichText::new("Drag to move, corner handle to resize").size(11.0).color(MUTED));

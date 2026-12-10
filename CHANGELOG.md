@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2
+
+- **Themes moved out of the property column.** The Designer tab now has two views, `Design` and `Themes`, switched at the top of the page.
+  - `Design` keeps the canvas, the Add widget menu, layers and properties — the gallery no longer competes with them for height.
+  - `Themes` is a full-width grid of 196 px live previews, with the name field, Save theme and Apply to LCD at the top. Clicking a tile loads it and returns to Design.
+- The Designer remembers which view you were in (also across restarts).
+
 ## 0.3.1
 
 - **Designer scrolling.** With a tall widget selected (weather has ~10 property rows) the inspector ran past the window and could not be reached. The Designer page now scrolls as a whole, so every property, the theme gallery and the Apply action stay reachable at any window size.

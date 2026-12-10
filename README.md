@@ -8,7 +8,11 @@ No vendor software, no Electron, no background bloat: a small Rust daemon speaks
 
 ![theme designer](docs/designer.png)
 
-*Designer: a 480×480 canvas with registration ticks, a single "Add widget" menu, a reorderable layer list and the theme gallery (demo values).*
+*Designer → Design: canvas with registration ticks, a single Add widget menu, a reorderable layer list and the selected widget's properties.*
+
+![themes](docs/themes.png)
+
+*Designer → Themes: saved layouts as a full-width grid with live previews; click one to load it, then save or apply.*
 
 ![media](docs/media.png)
 
