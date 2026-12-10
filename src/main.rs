@@ -106,6 +106,8 @@ struct Widget {
     #[serde(default)] bars: Option<i32>,
     #[serde(default)] style: Option<String>,
     #[serde(default)] lines: Option<i32>,
+    #[serde(default)] hl_bg: Option<String>,
+    #[serde(default)] hl_pad: Option<i32>,
 }
 
 type Hist = HashMap<String, VecDeque<f64>>;
@@ -739,6 +741,32 @@ fn rounded_bar(
     }
 }
 
+fn rounded_rect_blend(img: &mut RgbImage, x: i32, y: i32, w: i32, h: i32, r: i32, c: Rgb<u8>, a: f32) {
+    let a = a.clamp(0.0, 1.0);
+    if w <= 0 || h <= 0 || a <= 0.001 {
+        return;
+    }
+    let r = r.max(0).min((w - 1) / 2).min((h - 1) / 2);
+    for j in 0..h {
+        for i in 0..w {
+            let dx = if i < r { r - i } else if i >= w - r { i - (w - r - 1) } else { 0 };
+            let dy = if j < r { r - j } else if j >= h - r { j - (h - r - 1) } else { 0 };
+            if dx * dx + dy * dy > r * r {
+                continue;
+            }
+            let px = x + i;
+            let py = y + j;
+            if px < 0 || py < 0 || px >= W as i32 || py >= H as i32 {
+                continue;
+            }
+            let p = img.get_pixel_mut(px as u32, py as u32);
+            for k in 0..3 {
+                p[k] = (p[k] as f32 * (1.0 - a) + c[k] as f32 * a) as u8;
+            }
+        }
+    }
+}
+
 fn rounded_rect(img: &mut RgbImage, x: i32, y: i32, w: i32, h: i32, r: i32, c: Rgb<u8>) {
     if w <= 0 || h <= 0 {
         return;
@@ -1287,6 +1315,23 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
                     let s = fit_text(p, sz, &l.text, ww, fam, b, i);
                     if !s.is_empty() {
                         let sw = text_w(p, sz, &s, fam, b, i);
+                        if active {
+                            let hb = w.hl_bg.clone().unwrap_or_else(|| "#000000B0".into());
+                            let hc = parse_color(&Some(hb.clone()), Rgb([0, 0, 0]));
+                            let ha = color_alpha(&Some(hb));
+                            let padx = w.hl_pad.unwrap_or(10).clamp(0, 80);
+                            let pady = (padx / 3).max(1);
+                            rounded_rect_blend(
+                                img,
+                                x + (ww - sw) / 2 - padx,
+                                yy - pady,
+                                sw + padx * 2,
+                                sz as i32 + pady * 2,
+                                (sz as i32 / 2 + pady).max(2),
+                                hc,
+                                ha,
+                            );
+                        }
                         p.text(img, sz, x + (ww - sw) / 2, yy, &s, col, fam, b, i, if active { u } else { None });
                     }
                     yy += sz as i32 + gap;

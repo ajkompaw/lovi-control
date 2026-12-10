@@ -1136,6 +1136,10 @@ struct W {
     style: Option<String>,
     #[serde(default)]
     lines: Option<i32>,
+    #[serde(default)]
+    hl_bg: Option<String>,
+    #[serde(default)]
+    hl_pad: Option<i32>,
 }
 
 fn lerp32(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
@@ -1647,6 +1651,8 @@ impl Designer {
             bars: None,
             style: None,
             lines: None,
+            hl_bg: None,
+            hl_pad: None,
         };
         match kind {
             "text" => {
@@ -1698,6 +1704,8 @@ impl Designer {
                 w.x = 20;
                 w.y = 300;
                 w.lines = Some(3);
+                w.hl_bg = Some("#000000B0".into());
+                w.hl_pad = Some(10);
                 w.value_size = Some(26.0);
                 w.label_size = Some(18.0);
                 w.color = Some("#FFFFFF".into());
@@ -1918,13 +1926,19 @@ impl Designer {
                                 let active = synced && li == cur;
                                 let sz = if active { asz } else { isz };
                                 let col = if active { tcol } else { lcol };
-                                pc.text(
-                                    egui::pos2(r.center().x, yy),
-                                    egui::Align2::CENTER_TOP,
-                                    &lines[li].1,
-                                    egui::FontId::new(sz, fam.clone()),
-                                    col,
-                                );
+                                let galley = pc.layout_no_wrap(lines[li].1.clone(), egui::FontId::new(sz, fam.clone()), col);
+                                let tw = galley.size().x;
+                                if active {
+                                    let padx = w.hl_pad.unwrap_or(10).clamp(0, 80) as f32;
+                                    let pady = (padx / 3.0).max(1.0);
+                                    let bgc = c32a(&w.hl_bg, egui::Color32::from_black_alpha(176), 1.0);
+                                    let pr = egui::Rect::from_center_size(
+                                        egui::pos2(r.center().x, yy + sz / 2.0),
+                                        egui::vec2(tw + padx * 2.0, sz + pady * 2.0),
+                                    );
+                                    pc.rect_filled(pr, egui::Rounding::same((sz / 2.0 + pady).max(2.0)), bgc);
+                                }
+                                pc.galley(egui::pos2(r.center().x - tw / 2.0, yy), galley, col);
                                 yy += sz + gap;
                             }
                         }
@@ -2615,6 +2629,8 @@ if self.sel == Some(i) {
                                 ui.label("active size"); ui.add(egui::DragValue::new(w.value_size.get_or_insert(26.0)).range(8.0..=72.0)); ui.end_row();
                                 ui.label("other size"); ui.add(egui::DragValue::new(w.label_size.get_or_insert(18.0)).range(6.0..=48.0)); ui.end_row();
                                 ui.label("fallback"); ui.text_edit_singleline(w.text.get_or_insert_with(|| "No lyrics".into())); ui.end_row();
+                                color_row(ui, "highlight", &mut w.hl_bg);
+                                ui.label("highlight pad"); ui.add(egui::DragValue::new(w.hl_pad.get_or_insert(10)).range(0..=80)); ui.end_row();
                             }
                             if kind == "spectrum" {
                                 ui.label("bars"); ui.add(egui::DragValue::new(w.bars.get_or_insert(32)).range(4..=64)); ui.end_row();
@@ -3080,7 +3096,19 @@ fn paint_widgets(
                         let active = synced && li == cur;
                         let sz = if active { asz } else { isz };
                         let col = if active { tcol } else { lcol };
-                        pc.text(egui::pos2(rr.center().x, yy), egui::Align2::CENTER_TOP, &lines[li].1, egui::FontId::proportional(sz), col);
+                        let galley = pc.layout_no_wrap(lines[li].1.clone(), egui::FontId::proportional(sz), col);
+                        let tw = galley.size().x;
+                        if active {
+                            let padx = w.hl_pad.unwrap_or(10).clamp(0, 80) as f32 * s;
+                            let pady = (padx / 3.0).max(1.0);
+                            let bgc = c32a(&w.hl_bg, egui::Color32::from_black_alpha(176), 1.0);
+                            let pr = egui::Rect::from_center_size(
+                                egui::pos2(rr.center().x, yy + sz / 2.0),
+                                egui::vec2(tw + padx * 2.0, sz + pady * 2.0),
+                            );
+                            pc.rect_filled(pr, egui::Rounding::same((sz / 2.0 + pady).max(2.0)), bgc);
+                        }
+                        pc.galley(egui::pos2(rr.center().x - tw / 2.0, yy), galley, col);
                         yy += sz + gap;
                     }
                 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- **Lyrics readability**: the active line now sits on a translucent rounded highlight (default `#000000B0`), so it stays legible over video or busy artwork. The colour — including the alpha byte — and the padding are configurable per widget; set alpha to `00` to turn it off.
+
 ## 0.2.1
 
 - **Lyrics fix**: players often publish a channel in the artist field (e.g. title `"Skusta Clee - Kalimutan Ka (Lyrics)"`, artist `"GOLDY LYRICS"`), which never matches any lyrics database. Lookup now builds candidates — splits `Artist - Title` in the title field, strips `(Lyrics)`, `(Official Video)`, `VEVO`, `- Topic` etc., and tries exact `get` → track/artist `search` → free-text `q=`, preferring synced results with the closest duration.
