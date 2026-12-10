@@ -434,7 +434,7 @@ impl App {
                     );
                 }
                 self.message = if video {
-                    format!("Video ready ({}??{}). Drag the square, then play.", sw, sh)
+                    format!("Video ready ({}x{}). Drag the square, then play.", sw, sh)
                 } else {
                     "Photo ready. Drag the square to choose the crop.".into()
                 };
@@ -522,7 +522,7 @@ impl App {
                 self.status = if !conn {
                     format!("LCD: disconnected ({err})")
                 } else if fps > 0.0 {
-                    format!("LCD: {mode} ?- {fps:.0} fps")
+                    format!("LCD: {mode} - {fps:.0} fps")
                 } else {
                     format!("LCD: {mode}")
                 };
@@ -555,6 +555,7 @@ impl App {
             "theme": self.theme,
             "lcd_mode": self.lcd_mode,
             "lcd_theme": self.lcd_theme,
+            "tab": self.tab,
         });
         let _ = std::fs::write(app_dir().join("gui-state.json"), v.to_string());
     }
@@ -567,6 +568,9 @@ impl App {
                 }
                 if let Some(t) = v.get("theme").and_then(|x| x.as_str()) {
                     self.theme = t.to_string();
+                }
+                if let Some(t) = v.get("tab").and_then(|x| x.as_u64()) {
+                    self.tab = (t as usize).min(2);
                 }
                 if let Some(m) = v.get("lcd_mode").and_then(|x| x.as_u64()) {
                     self.lcd_mode = m as usize;
@@ -706,7 +710,7 @@ impl App {
         painter.text(
             draw.min + egui::vec2(6.0, 6.0),
             egui::Align2::LEFT_TOP,
-            format!("{}??{}", self.src_w.max(iw as u32), self.src_h.max(ih as u32)),
+            format!("{}x{}", self.src_w.max(iw as u32), self.src_h.max(ih as u32)),
             egui::FontId::monospace(11.0),
             egui::Color32::from_white_alpha(180),
         );
@@ -876,7 +880,7 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Lovi Control").size(20.0).strong().color(TEXT));
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new("480 ?? 480 LCD").size(12.0).color(MUTED));
+                    ui.label(egui::RichText::new("480 x 480 LCD").size(12.0).color(MUTED));
                     ui.add_space(16.0);
                     let mut on = self.startup;
                     if ui
@@ -974,7 +978,7 @@ impl eframe::App for App {
                         ui.separator();
                         ui.add_space(8.0);
 
-                        ui.checkbox(&mut self.crop_on, egui::RichText::new("Square crop (480 ?? 480)").size(14.0).color(TEXT));
+                        ui.checkbox(&mut self.crop_on, egui::RichText::new("Square crop (480 x 480)").size(14.0).color(TEXT));
                         if self.crop_on {
                             let src = self.current_crop().map(|c| format!("{} px at {},{}", c.size, c.x, c.y)).unwrap_or_default();
                             ui.label(egui::RichText::new(format!("source crop: {src}")).size(12.0).color(MUTED));
@@ -1017,7 +1021,7 @@ impl eframe::App for App {
                                 ui.add(egui::Spinner::new());
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "Working on the LCD... {}s (4K video can take 30???60 s)",
+                                        "Working on the LCD... {}s (4K video can take 30-60 s)",
                                         t.elapsed().as_secs()
                                     ))
                                     .size(12.0)
