@@ -2169,8 +2169,7 @@ fn main() -> Result<()> {
                 if link.is_none() {
                     match Link::open() {
                         Ok(mut l) => {
-                            l.clear();
-                            std::thread::sleep(Duration::from_millis(250));
+                            std::thread::sleep(Duration::from_millis(120));
                             let info = l.info().unwrap_or_default();
                             let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
                             l.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
@@ -2240,7 +2239,7 @@ fn main() -> Result<()> {
                                     apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
                                     widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
                                     let comp = apply_rotation(frame, rotate);
-                                    let data = encode_capped(&comp, 220)?;
+                                    let data = encode_capped(&comp, 70)?;
                                     if let Err(e) = l.send_jpeg(&data) {
                                         log_line(&format!("overlay send error: {e}"));
                                         keep = false;

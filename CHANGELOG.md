@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- **Fixed the panel blinking.** Two causes, both fixed:
+  - every reconnect called the panel's *clear* command, so a dropped link blanked the screen and repainted it — that was the visible on/off flash. Reconnects no longer clear; the next full frame simply repaints.
+  - a heavy theme (spectrum + rings + cover art + lyrics) over 4K video at 20 fps was bursting 220 KB JPEGs and overrunning the panel's USB buffer (`semaphore timeout`, os error 121 every ~5 s). The overlay budget is now 70 KB/frame, which the link sustains indefinitely.
+- Overlay streams are also verified to run 90 s+ with zero send errors at 20 fps (~1 % of one core, 55 MB).
+
 ## 0.2.2
 
 - **Lyrics readability**: the active line now sits on a translucent rounded highlight (default `#000000B0`), so it stays legible over video or busy artwork. The colour — including the alpha byte — and the padding are configurable per widget; set alpha to `00` to turn it off.
