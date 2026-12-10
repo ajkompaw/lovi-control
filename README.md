@@ -22,6 +22,12 @@ No vendor software, no Electron, no background bloat: a small Rust daemon speaks
 
 *LCD: pick what the panel shows — dashboard theme, photo or video.*
 
+![photo mode](docs/photo.png)
+
+*Photo mode: any JPG/PNG goes behind the widgets. The bottom band is a translucent rect plus clock, date and two bars — nothing baked into the image.*
+
+*Demo art: Ellen Joe, Zenless Zone Zero (third-party wallpaper, used only to illustrate photo mode).*
+
 ## Why
 
 The vendor app that ships with these panels is a ~1 GB Electron bundle that idles at roughly **1/3 of a CPU core and ~850 MB of RAM**. This replacement renders the same 480×480 JPEG dashboard from **~40 MB and under 1 % of one core**, and adds features the vendor app never had (theme designer, live media artwork, weather, FPS overlay).
