@@ -833,11 +833,11 @@ impl App {
                     .unwrap_or(0);
                 for (k, v) in [
                     ("Status", self.status.clone()),
-                    ("Port", "COM3 Ã‚Â· 2 Mbaud".to_string()),
+                    ("Port", "COM3 · 2 Mbaud".to_string()),
                     ("Firmware", fw.to_string()),
                     ("Model", model.to_string()),
                     ("UID", uid.to_string()),
-                    ("Native angle", format!("{angle}Ã‚Â°")),
+                    ("Native angle", format!("{angle}°")),
                     ("Hardware brightness", format!("{hwb}%")),
                 ] {
                     ui.horizontal(|ui| {
@@ -875,14 +875,14 @@ impl App {
                     );
                     let cur = self.pcfg.rotate.unwrap_or(270);
                     for d in [0u32, 90, 180, 270] {
-                        if ui.selectable_label(cur == d, format!("{d}Ã‚Â°")).clicked() {
+                        if ui.selectable_label(cur == d, format!("{d}°")).clicked() {
                             self.pcfg.rotate = Some(d);
                             dirty = true;
                         }
                     }
                 });
                 ui.label(
-                    egui::RichText::new("270Ã‚Â° is correct for this model; change it only if the panel is remounted")
+                    egui::RichText::new("270° is correct for this model; change it only if the panel is remounted")
                         .size(11.0)
                         .color(MUTED),
                 );
@@ -931,7 +931,7 @@ impl App {
                     {
                         dirty = true;
                     }
-                    ui.label(mono("min Ã‚Â·".into()));
+                    ui.label(mono("min ·".into()));
                     if ui
                         .add(egui::Slider::new(&mut self.pcfg.dim_level, 0.05..=1.0).show_value(false))
                         .changed()
@@ -1343,7 +1343,12 @@ impl eframe::App for App {
                 ui.separator();
                 ui.add_space(18.0);
                 if self.tab == 3 {
-                    self.panel_ui(ui);
+                    egui::ScrollArea::vertical()
+                        .id_salt("panelpage")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.panel_ui(ui);
+                        });
                     return;
                 }
                 if self.tab == 2 {
@@ -1368,7 +1373,7 @@ impl eframe::App for App {
                         self.preview(ui, ctx);
                         ui.add_space(10.0);
                         ui.label(
-                            egui::RichText::new("480 x 480  Ã‚Â·  JPEG")
+                            egui::RichText::new("480 x 480  ·  JPEG")
                                 .size(11.0)
                                 .family(egui::FontFamily::Monospace)
                                 .color(MUTED),
@@ -1393,7 +1398,7 @@ impl eframe::App for App {
                                 let kind = if self.is_video { "video" } else { "photo" };
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "{} x {}  Ã‚Â·  {}",
+                                        "{} x {}  ·  {}",
                                         self.src_w, self.src_h, kind
                                     ))
                                     .size(11.0)
@@ -3764,7 +3769,7 @@ if self.sel == Some(i) {
                     ui.label(egui::RichText::new(&self.status).size(11.0).color(MUTED));
                 }
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("Drag a layer by its grip Ã‚Â· drag the canvas to move Ã‚Â· corner handle resizes").size(11.0).color(MUTED));
+                ui.label(egui::RichText::new("Drag a layer by its grip · drag the canvas to move · corner handle resizes").size(11.0).color(MUTED));
             });
         });
     }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- **Panel tab scrolls.** The page sat directly in the central panel, so everything below "Burn-in guard" was clipped on shorter windows. It now lives in a page-level scroll area like the Designer, and the test patterns and Back to theme button are reachable.
+- **Fixed garbled separators.** Earlier scripted edits double-encoded `·` and `°`, so the tab showed `Â·` / `Â°`. Characters are correct again.
+
 ## 0.5.0 — more sensors, more surfaces
 
 - **GPU telemetry** — power draw (W), fan %, VRAM used/total from NVML, plus new metrics `gpu_power`, `gpu_fan`, `vram`, `vram_pct`.
