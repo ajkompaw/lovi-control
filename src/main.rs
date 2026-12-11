@@ -62,6 +62,8 @@ struct Config {
     #[serde(default)]
     scrim: Option<f32>,
     #[serde(default)]
+    palette: Option<String>,
+    #[serde(default)]
     widgets: Vec<Widget>,
 }
 
@@ -124,6 +126,11 @@ fn metric_label(m: &str) -> &'static str {
         "ram" | "ram_pct" => "RAM",
         "disk" | "disk_pct" => "DISK",
         "uptime" => "UPTIME",
+        "gpu_power" => "GPU POWER",
+        "gpu_fan" => "GPU FAN",
+        "vram" | "vram_pct" => "VRAM",
+        "net_down" | "net_up" => "NETWORK",
+        "ping" => "PING",
         _ => "",
     }
 }
@@ -468,11 +475,24 @@ struct Stats {
     disk_free: f64,
     disk_total: f64,
     uptime_s: u64,
+    gpu_power: Option<u32>,
+    gpu_fan: Option<u32>,
+    gpu_hotspot: Option<u32>,
+    vram_used: Option<f64>,
+    vram_total: Option<f64>,
+    cores: Vec<f32>,
+    net_down: f64,
+    net_up: f64,
+    ping_ms: Option<u32>,
 }
 
 struct Sensors {
     sys: sysinfo::System,
     nvml: Option<nvml_wrapper::Nvml>,
+    nets: sysinfo::Networks,
+    prev_net: (u64, u64),
+    prev_net_at: Instant,
+    ping: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Sensors {
@@ -483,7 +503,38 @@ impl Sensors {
         sys.refresh_memory();
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         sys.refresh_cpu_usage();
-        Self { sys, nvml: nvml_wrapper::Nvml::init().ok() }
+        let nets = sysinfo::Networks::new_with_refreshed_list();
+        let ping = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let p2 = ping.clone();
+        std::thread::spawn(move || loop {
+            let mut c = ProcCommand::new("ping");
+            c.args(["-n", "1", "-w", "1200", "1.1.1.1"]);
+            #[cfg(windows)]
+            c.creation_flags(CREATE_NO_WINDOW);
+            let ms = match c.output() {
+                Ok(o) => {
+                    let s = String::from_utf8_lossy(&o.stdout);
+                    if let Some(i) = s.find("time<") {
+                        s[i + 5..].chars().take_while(|ch| ch.is_ascii_digit()).collect::<String>().parse::<u32>().unwrap_or(1)
+                    } else if let Some(i) = s.find("time=") {
+                        s[i + 5..].chars().take_while(|ch| ch.is_ascii_digit()).collect::<String>().parse::<u32>().unwrap_or(0)
+                    } else {
+                        0
+                    }
+                }
+                Err(_) => 0,
+            };
+            p2.store(ms, std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        Self {
+            sys,
+            nvml: nvml_wrapper::Nvml::init().ok(),
+            nets,
+            prev_net: (0, 0),
+            prev_net_at: Instant::now() - Duration::from_secs(1),
+            ping,
+        }
     }
 
     fn read(&mut self) -> Stats {
@@ -501,11 +552,30 @@ impl Sensors {
         if let Some(nvml) = &self.nvml {
             if let Ok(dev) = nvml.device_by_index(0) {
                 if let Ok(u) = dev.utilization_rates() { st.gpu = Some(u.gpu); }
+                if let Ok(p) = dev.power_usage() { st.gpu_power = Some(p / 1000); }
+                if let Ok(f) = dev.fan_speed(0) { st.gpu_fan = Some(f); }
+                if let Ok(m) = dev.memory_info() { st.vram_used = Some(m.used as f64 / 1_073_741_824.0); st.vram_total = Some(m.total as f64 / 1_073_741_824.0); }
                 if let Ok(t) = dev.temperature(nvml_wrapper::enum_wrappers::device::TemperatureSensor::Gpu) {
                     st.gpu_temp = Some(t);
                 }
             }
         }
+        st.cores = self.sys.cpus().iter().map(|c| c.cpu_usage()).collect();
+        self.nets.refresh(true);
+        let (mut rx, mut tx) = (0u64, 0u64);
+        for (_n, d) in self.nets.iter() {
+            rx += d.received();
+            tx += d.transmitted();
+        }
+        let dt = self.prev_net_at.elapsed().as_secs_f64().max(0.001);
+        if self.prev_net.0 > 0 {
+            st.net_down = rx.saturating_sub(self.prev_net.0) as f64 / dt / 1e6;
+            st.net_up = tx.saturating_sub(self.prev_net.1) as f64 / dt / 1e6;
+        }
+        self.prev_net = (rx, tx);
+        self.prev_net_at = Instant::now();
+        let pm = self.ping.load(std::sync::atomic::Ordering::Relaxed);
+        st.ping_ms = if pm > 0 { Some(pm) } else { None };
         let disks = Disks::new_with_refreshed_list();
         for d in disks.list() {
             if d.mount_point().to_string_lossy().to_uppercase().starts_with("C:") {
@@ -539,6 +609,28 @@ fn metric(st: &Stats, name: &str) -> (String, f64) {
         "disk" => (format!("{:.0} GB free", st.disk_free), disk_pct),
         "disk_pct" => (format!("{disk_pct:.0} %"), disk_pct),
         "uptime" => (format!("up {}h {}m", st.uptime_s / 3600, (st.uptime_s % 3600) / 60), 0.0),
+        "gpu_power" => match st.gpu_power {
+            Some(v) => (format!("{v} W"), v as f64),
+            None => ("--".into(), 0.0),
+        },
+        "gpu_fan" => match st.gpu_fan {
+            Some(v) => (format!("{v} %"), v as f64),
+            None => ("--".into(), 0.0),
+        },
+        "vram" => match (st.vram_used, st.vram_total) {
+            (Some(u), Some(t)) => (format!("{:.1} / {:.1} GB", u, t), if t > 0.0 { u / t * 100.0 } else { 0.0 }),
+            _ => ("--".into(), 0.0),
+        },
+        "vram_pct" => match (st.vram_used, st.vram_total) {
+            (Some(u), Some(t)) if t > 0.0 => (format!("{:.0} %", u / t * 100.0), u / t * 100.0),
+            _ => ("--".into(), 0.0),
+        },
+        "net_down" => (format!("{:.1} MB/s", st.net_down), st.net_down * 10.0),
+        "net_up" => (format!("{:.1} MB/s", st.net_up), st.net_up * 10.0),
+        "ping" => match st.ping_ms {
+            Some(v) => (format!("{v} ms"), v as f64),
+            None => ("--".into(), 0.0),
+        },
         _ => ("?".into(), 0.0),
     }
 }
@@ -813,6 +905,7 @@ fn text_w(p: &Painter, size: f32, s: &str, fam: &Option<String>, b: Option<bool>
 
 struct NowPlaying {
     key: String,
+    accent: Option<Rgb<u8>>,
     track: Option<smtc::Track>,
     art: Option<RgbImage>,
     last: Instant,
@@ -822,6 +915,7 @@ impl Default for NowPlaying {
     fn default() -> Self {
         Self {
             key: String::new(),
+            accent: None,
             track: None,
             art: None,
             last: Instant::now() - Duration::from_secs(5),
@@ -860,6 +954,9 @@ impl NowPlaying {
                 if let Some(b) = &t.art {
                     let _ = fs::write(dir.join("np-art.png"), b);
                     self.art = image::load_from_memory(b).ok().map(|i| i.to_rgb8());
+                    if let Some(a) = &self.art {
+                        self.accent = Some(album_accent(a));
+                    }
                 }
                 if t.has_meta() {
                     log_line(&format!("now playing: {} - {}", t.artist, t.title));
@@ -1342,6 +1439,43 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
                 }
             }
         }
+        "net" => {
+            let tcol = parse_color(&w.color, WHITE);
+            let lcol = parse_color(&w.label_color.clone().or_else(|| w.color.clone()), MUTED);
+            let sz = w.value_size.unwrap_or((hh as f32 * 0.34).max(12.0));
+            let lsz = w.label_size.unwrap_or((sz * 0.42).max(8.0));
+            let d = format!("\u{2193} {:.1} MB/s", st.net_down);
+            let up_s = format!("\u{2191} {:.1} MB/s", st.net_up);
+            p.text(img, sz, x + 4, y + 2, &d, tcol, fam, b, i, u);
+            p.text(img, sz, x + 4, y + 2 + (sz * 0.95) as i32, &up_s, tcol, fam, b, i, None);
+            if let Some(pm) = st.ping_ms {
+                let s = format!("{pm} ms");
+                let sw = text_w(p, lsz, &s, fam, b, i);
+                p.text(img, lsz, x + ww - sw - 4, y + hh - lsz as i32 - 2, &s, lcol, fam, b, i, None);
+            }
+        }
+        "cores" => {
+            let n = st.cores.len().max(1);
+            let cols = w.bars.unwrap_or(4).clamp(1, 8) as usize;
+            let rows = (n + cols - 1) / cols;
+            let gap = 3;
+            let cw = (ww - gap * (cols as i32 - 1)).max(1) / cols as i32;
+            let ch = (hh - gap * (rows as i32 - 1)).max(1) / rows as i32;
+            let tcol = parse_color(&w.bg, PANEL);
+            let fcol = parse_color(&w.color, ACCENT);
+            for (i, v) in st.cores.iter().enumerate().take(cols * rows) {
+                let cx = (i % cols) as i32;
+                let cy = (i / cols) as i32;
+                let x0 = x + cx * (cw + gap);
+                let y0 = y + cy * (ch + gap);
+                rounded_rect(img, x0, y0, cw, ch, 2, tcol);
+                let fh = ((*v).clamp(0.0, 100.0) / 100.0 * ch as f32) as i32;
+                if fh > 0 {
+                    let col = if *v >= 85.0 { Rgb([216, 166, 87]) } else { fcol };
+                    rounded_rect(img, x0, y0 + ch - fh, cw, fh, 2, col);
+                }
+            }
+        }
         "spectrum" => {
             let n = w.bars.unwrap_or(32).clamp(4, 64) as usize;
             let mirror = w.style.as_deref() == Some("mirror");
@@ -1532,7 +1666,62 @@ fn apply_scrim(img: &mut RgbImage, s: f32) {
     }
 }
 
+fn album_accent(img: &RgbImage) -> Rgb<u8> {
+    let (mut r, mut g, mut b, mut n) = (0f64, 0f64, 0f64, 0f64);
+    for px in img.pixels() {
+        let (rf, gf, bf) = (
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+        );
+        let mx = rf.max(gf).max(bf);
+        let mn = rf.min(gf).min(bf);
+        let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+        if sat > 0.35 && mx > 0.25 && mx < 0.95 {
+            r += px[0] as f64;
+            g += px[1] as f64;
+            b += px[2] as f64;
+            n += 1.0;
+        }
+    }
+    if n < 10.0 {
+        return Rgb([79, 191, 143]);
+    }
+    Rgb([(r / n) as u8, (g / n) as u8, (b / n) as u8])
+}
+
+/// Themes can mark any colour as "album"; it becomes the cover art's dominant hue.
+fn album_tint(cfg: &Config, acc: Rgb<u8>) -> Config {
+    let hex = format!("#{:02X}{:02X}{:02X}", acc[0], acc[1], acc[2]);
+    let mut c = cfg.clone();
+    let fix = |o: &mut Option<String>| {
+        if o.as_deref() == Some("album") {
+            *o = Some(hex.clone());
+        }
+    };
+    for w in &mut c.widgets {
+        fix(&mut w.color);
+        fix(&mut w.bg);
+        fix(&mut w.label_color);
+        fix(&mut w.value_color);
+        fix(&mut w.gradient_color);
+    }
+    c
+}
+
 fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) -> RgbImage {
+    let tinted;
+    let cfg: &Config = if cfg.palette.as_deref() == Some("album") {
+        match np.accent {
+            Some(acc) => {
+                tinted = album_tint(cfg, acc);
+                &tinted
+            }
+            None => cfg,
+        }
+    } else {
+        cfg
+    };
     let mut img = match cfg.bg.as_deref() {
         Some(s) if !s.starts_with('#') => image::open(s)
             .ok()
@@ -1747,6 +1936,14 @@ fn write_stats(dir: &Path, st: &Stats) {
         "disk_pct": disk,
         "disk_free": st.disk_free,
         "uptime": st.uptime_s,
+        "gpu_power": st.gpu_power,
+        "gpu_fan": st.gpu_fan,
+        "vram_used": st.vram_used,
+        "vram_total": st.vram_total,
+        "cores": st.cores,
+        "net_down": st.net_down,
+        "net_up": st.net_up,
+        "ping": st.ping_ms,
     });
     let tmp = dir.join("stats.tmp");
     if fs::write(&tmp, v.to_string()).is_ok() {
@@ -2022,6 +2219,15 @@ fn main() -> Result<()> {
                 disk_free: 66.0,
                 disk_total: 171.0,
                 uptime_s: 7200,
+                gpu_power: Some(186),
+                gpu_fan: Some(41),
+                vram_used: Some(6.2),
+                vram_total: Some(12.0),
+                cores: vec![37.0, 12.0, 64.0, 22.0, 41.0, 9.0, 55.0, 31.0, 18.0, 73.0, 27.0, 44.0],
+                net_down: 4.2,
+                net_up: 0.6,
+                ping_ms: Some(14),
+                ..Default::default()
             };
             let img = render(&cfg, &st, &Hist::new(), &p, &mut ImgCache::new(), &mut Anim::new(), &np, wx.as_ref(), &fx, &sx_shot, &ly_shot);
             img.save(out)?;
@@ -2033,7 +2239,7 @@ fn main() -> Result<()> {
             let info = link.info()?;
             let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
             link.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
-            let cfg = load_config(&theme_path).unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![] });
+            let cfg = load_config(&theme_path).unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![], palette: None });
             let mut bcache = ImgCache::new();
             let simple = render(&cfg, &Stats { cpu: 12.0, gpu: Some(3), gpu_temp: Some(39), mem_used: 8.0, mem_total: 48.0, disk_free: 66.0, disk_total: 171.0, uptime_s: 7200, ..Default::default() }, &Hist::new(), &p, &mut bcache, &mut Anim::new(), &NowPlaying::default(), None, &FpsView::default(), &[0.0f32; audio::BANDS], &LyrState::default());
             let mut complex = RgbImage::new(W, H);
@@ -2098,7 +2304,7 @@ fn main() -> Result<()> {
             let _ = poll_command(&cmd_path, &mut stamp, &mut cmd);
             let mut theme_path = resolve_theme(cmd.theme.as_ref());
             let mut cfg = load_config(&theme_path)
-                .unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![] });
+                .unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![], palette: None });
             let mut theme_stamp_now = theme_stamp(&theme_path);
             let mut img_cache: Option<(String, Option<Crop>, Vec<u8>)> = None;
             let mut vid_cache: Option<(String, Option<Crop>, u32, Vec<PathBuf>)> = None;
@@ -2244,6 +2450,16 @@ fn main() -> Result<()> {
                             });
                             let _ = fs::write(dir.join("panel.json"), pj.to_string());
                             panel::append_event(&dir, "connect", &format!("fw {ver} / angle {rotate}"));
+                            let mut sp = RgbImage::from_pixel(W, H, Rgb([10, 13, 16]));
+                            p.text(&mut sp, 34.0, 40, 190, "LOVI", Rgb([233, 236, 239]), &None, Some(true), None, None);
+                            p.text(&mut sp, 34.0, 40, 234, "CONTROL", Rgb([233, 236, 239]), &None, Some(true), None, None);
+                            p.text(&mut sp, 13.0, 42, 292, "480 x 480 LCD", Rgb([107, 116, 125]), &None, None, None, None);
+                            rounded_rect(&mut sp, 40, 330, 28, 3, 1, Rgb([79, 191, 143]));
+                            let comp = apply_rotation(sp, rotate);
+                            if let Ok(j) = encode_capped(&comp, 100) {
+                                let _ = l.send_jpeg(&j);
+                                std::thread::sleep(Duration::from_millis(1200));
+                            }
                             link = Some(l);
                         }
                         Err(e) => {
@@ -2277,7 +2493,7 @@ fn main() -> Result<()> {
                         let path = cmd.path.clone().unwrap_or_default();
                         let theme_here = resolve_theme(cmd.theme.as_ref());
                         let ocfg = load_config(&theme_here)
-                            .unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![] });
+                            .unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![], palette: None });
                         let is_video = cmd.video.unwrap_or(false);
                         if is_video {
                             let fps = cmd.fps.unwrap_or(20).clamp(1, 60);
@@ -2593,9 +2809,23 @@ fn main() -> Result<()> {
                                 theme_stamp_now = Some(now);
                             }
                         }
-                        let animated = cfg.widgets.iter().any(|w| w.kind == "spectrum");
+                        let attract = pcfg.attract && panel::idle_minutes() >= pcfg.attract_after_min as u64;
+                        let cfg_now = if attract {
+                            Config {
+                                bg: Some("#0A0C0F".into()),
+                                scrim: None,
+                                palette: None,
+                                widgets: vec![
+                                    Widget { kind: "clock".into(), x: 56, y: 150, w: 368, h: 120, size: 96.0, color: Some("#E9ECEF".into()), ..Default::default() },
+                                    Widget { kind: "date".into(), x: 60, y: 282, w: 368, h: 30, size: 16.0, color: Some("#8B98A8".into()), ..Default::default() },
+                                ],
+                            }
+                        } else {
+                            cfg.clone()
+                        };
+                        let animated = cfg_now.widgets.iter().any(|w| w.kind == "spectrum");
                         let bands_now = spec.snapshot();
-                        let mut img = apply_rotation(render(&cfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &bands_now, &ly), rotate);
+                        let mut img = apply_rotation(render(&cfg_now, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &bands_now, &ly), rotate);
                         if panel::night_now(&pcfg) {
                             img = RgbImage::from_pixel(W, H, Rgb([0, 0, 0]));
                         } else {

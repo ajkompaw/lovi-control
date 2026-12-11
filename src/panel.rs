@@ -27,6 +27,10 @@ pub struct PanelCfg {
     #[serde(default = "quarter")]
     pub dim_level: f32,
     #[serde(default)]
+    pub attract: bool,
+    #[serde(default = "ten")]
+    pub attract_after_min: u32,
+    #[serde(default)]
     pub night: bool,
     #[serde(default = "night_start")]
     pub night_start: String,
@@ -67,6 +71,8 @@ impl Default for PanelCfg {
             auto_dim: false,
             dim_after_min: 10,
             dim_level: 0.25,
+            attract: false,
+            attract_after_min: 10,
             night: false,
             night_start: "23:30".into(),
             night_end: "07:00".into(),

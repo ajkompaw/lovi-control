@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — more sensors, more surfaces
+
+- **GPU telemetry** — power draw (W), fan %, VRAM used/total from NVML, plus new metrics `gpu_power`, `gpu_fan`, `vram`, `vram_pct`.
+- **Per-core matrix widget** — 1–8 columns of tiny bars for every logical core (12 here), amber at ≥85 %, optional background track. Column count is the widget's `bars` property.
+- **Network widget** — download/upload in MB/s from the system network counters, with ping to `1.1.1.1` on a 5 s background thread; metrics `net_down`, `net_up`, `ping` also usable in text/bar widgets.
+- **Album-art palette** — a theme can set `"palette": "album"`, and any colour written as `album` becomes the dominant hue of the current cover art. Designer has a *Tint accents from cover art* checkbox; type `album` into a colour field to opt that part in.
+- **Boot splash** — a 1.2 s card with the product name on every daemon connect, so a restart isn't a flash of dashboard.
+- **Idle attract screen** — after N idle minutes the panel fades to a large clock + date instead of burning a static dashboard (off by default, configurable in Panel → Burn-in).
+
 ## 0.4.1
 
 - **Panel settings now take effect immediately.** The daemon only reloaded `panel-config.json` at the top of its main loop, which video overlays bypass for ~22 s. The reload now also runs inside the overlay, image and video loops (~every 0.5 s), so orientation and brightness changes land within a second or two.

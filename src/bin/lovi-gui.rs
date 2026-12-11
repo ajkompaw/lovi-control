@@ -261,6 +261,8 @@ struct PanelCfgUi {
     #[serde(default = "pc_ns")] night_start: String,
     #[serde(default = "pc_ne")] night_end: String,
     #[serde(default)] rotate: Option<u32>,
+    #[serde(default)] attract: bool,
+    #[serde(default = "pc_ten")] attract_after_min: u32,
 }
 fn pc_one() -> f32 { 1.0 }
 fn pc_sixty() -> u32 { 60 }
@@ -271,7 +273,7 @@ fn pc_ns() -> String { "23:30".into() }
 fn pc_ne() -> String { "07:00".into() }
 impl Default for PanelCfgUi {
     fn default() -> Self {
-        Self { brightness: 1.0, burn_in: false, shift_min: 60, shift_px: 2, auto_dim: false, dim_after_min: 10, dim_level: 0.25, night: false, night_start: "23:30".into(), night_end: "07:00".into(), rotate: None }
+        Self { brightness: 1.0, burn_in: false, shift_min: 60, shift_px: 2, auto_dim: false, dim_after_min: 10, dim_level: 0.25, night: false, night_start: "23:30".into(), night_end: "07:00".into(), rotate: None, attract: false, attract_after_min: 10 }
     }
 }
 
@@ -831,11 +833,11 @@ impl App {
                     .unwrap_or(0);
                 for (k, v) in [
                     ("Status", self.status.clone()),
-                    ("Port", "COM3 · 2 Mbaud".to_string()),
+                    ("Port", "COM3 Ã‚Â· 2 Mbaud".to_string()),
                     ("Firmware", fw.to_string()),
                     ("Model", model.to_string()),
                     ("UID", uid.to_string()),
-                    ("Native angle", format!("{angle}°")),
+                    ("Native angle", format!("{angle}Ã‚Â°")),
                     ("Hardware brightness", format!("{hwb}%")),
                 ] {
                     ui.horizontal(|ui| {
@@ -873,14 +875,14 @@ impl App {
                     );
                     let cur = self.pcfg.rotate.unwrap_or(270);
                     for d in [0u32, 90, 180, 270] {
-                        if ui.selectable_label(cur == d, format!("{d}°")).clicked() {
+                        if ui.selectable_label(cur == d, format!("{d}Ã‚Â°")).clicked() {
                             self.pcfg.rotate = Some(d);
                             dirty = true;
                         }
                     }
                 });
                 ui.label(
-                    egui::RichText::new("270° is correct for this model; change it only if the panel is remounted")
+                    egui::RichText::new("270Ã‚Â° is correct for this model; change it only if the panel is remounted")
                         .size(11.0)
                         .color(MUTED),
                 );
@@ -929,7 +931,7 @@ impl App {
                     {
                         dirty = true;
                     }
-                    ui.label(mono("min ·".into()));
+                    ui.label(mono("min Ã‚Â·".into()));
                     if ui
                         .add(egui::Slider::new(&mut self.pcfg.dim_level, 0.05..=1.0).show_value(false))
                         .changed()
@@ -937,6 +939,26 @@ impl App {
                         dirty = true;
                     }
                     ui.label(mono(format!("{:.0}%", self.pcfg.dim_level * 100.0)));
+                });
+                ui.add_space(6.0);
+                if ui
+                    .checkbox(&mut self.pcfg.attract, "Attract screen when idle")
+                    .changed()
+                {
+                    dirty = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [150.0, 18.0],
+                        egui::Label::new(egui::RichText::new("Show after").size(11.0).color(MUTED)),
+                    );
+                    if ui
+                        .add(egui::DragValue::new(&mut self.pcfg.attract_after_min).range(1..=120))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    ui.label(mono("min idle".into()));
                 });
                 if ui.checkbox(&mut self.pcfg.night, "Panel off at night").changed() {
                     dirty = true;
@@ -1346,7 +1368,7 @@ impl eframe::App for App {
                         self.preview(ui, ctx);
                         ui.add_space(10.0);
                         ui.label(
-                            egui::RichText::new("480 x 480  ·  JPEG")
+                            egui::RichText::new("480 x 480  Ã‚Â·  JPEG")
                                 .size(11.0)
                                 .family(egui::FontFamily::Monospace)
                                 .color(MUTED),
@@ -1371,7 +1393,7 @@ impl eframe::App for App {
                                 let kind = if self.is_video { "video" } else { "photo" };
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "{} x {}  ·  {}",
+                                        "{} x {}  Ã‚Â·  {}",
                                         self.src_w, self.src_h, kind
                                     ))
                                     .size(11.0)
@@ -1797,6 +1819,7 @@ struct Designer {
     wx_city: String,
     wx_unit: String,
     view: usize,
+    album: bool,
     fpsv: serde_json::Value,
     specv: serde_json::Value,
     lyrv: serde_json::Value,
@@ -1984,6 +2007,7 @@ impl Designer {
             wx_city: String::new(),
             wx_unit: "C".into(),
             view: 0,
+            album: false,
             fpsv: serde_json::Value::Null,
             specv: serde_json::Value::Null,
             lyrv: serde_json::Value::Null,
@@ -1997,6 +2021,9 @@ impl Designer {
                 }
                 if let Some(sc) = v.get("scrim").and_then(|x| x.as_f64()) {
                     s.scrim = sc as f32;
+                }
+                if v.get("palette").and_then(|x| x.as_str()) == Some("album") {
+                    s.album = true;
                 }
             }
         }
@@ -2122,7 +2149,7 @@ impl Designer {
 
     fn save(&mut self) {
         let name = if self.theme_name.trim().is_empty() { "custom" } else { self.theme_name.trim() };
-        let v = serde_json::json!({ "bg": "#000000", "scrim": self.scrim, "widgets": self.widgets });
+        let v = serde_json::json!({ "bg": "#000000", "scrim": self.scrim, "palette": if self.album { Some("album") } else { None }, "widgets": self.widgets });
         let dir = app_dir().join("themes");
         let _ = std::fs::create_dir_all(&dir);
         match std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&v).unwrap_or_default()) {
@@ -2250,6 +2277,23 @@ impl Designer {
                 w.w = 180;
                 w.h = 46;
                 w.size = 34.0;
+            }
+            "cores" => {
+                w.w = 240;
+                w.h = 96;
+                w.x = 20;
+                w.y = 20;
+                w.bars = Some(4);
+                w.color = Some("#4FBF8F".into());
+                w.bg = Some("#1B2126".into());
+            }
+            "net" => {
+                w.w = 240;
+                w.h = 76;
+                w.color = Some("#E9ECEF".into());
+                w.label_color = Some("#8B98A8".into());
+                w.value_size = Some(22.0);
+                w.label_size = Some(11.0);
             }
             "lyrics" => {
                 w.w = 440;
@@ -2555,6 +2599,84 @@ impl Designer {
                             painter.line_segment(
                                 [r.min + egui::vec2(0.0, fsz * 1.12), r.min + egui::vec2(wpx, fsz * 1.12)],
                                 egui::Stroke::new(1.0, col),
+                            );
+                        }
+                    }
+                    "cores" => {
+                        let a = w.opacity.unwrap_or(1.0);
+                        let cores: Vec<f32> = self
+                            .stats
+                            .get("cores")
+                            .and_then(|x| x.as_array())
+                            .map(|arr| arr.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect())
+                            .unwrap_or_default();
+                        let n = cores.len().max(1);
+                        let cols = w.bars.unwrap_or(4).clamp(1, 8) as usize;
+                        let rows = (n + cols - 1) / cols;
+                        let gap = 3.0;
+                        let cw = (r.width() - gap * (cols as f32 - 1.0)).max(1.0) / cols as f32;
+                        let ch = (r.height() - gap * (rows as f32 - 1.0)).max(1.0) / rows as f32;
+                        let tcol = c32a(&w.bg, egui::Color32::from_rgb(27, 33, 38), a);
+                        let fcol = c32a(&w.color, ACCENT, a);
+                        for (i, v) in cores.iter().enumerate().take(cols * rows) {
+                            let cx = (i % cols) as f32;
+                            let cy = (i / cols) as f32;
+                            let x0 = r.min.x + cx * (cw + gap);
+                            let y0 = r.min.y + cy * (ch + gap);
+                            painter.rect_filled(
+                                egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(cw, ch)),
+                                2.0,
+                                tcol,
+                            );
+                            let fh = (v.clamp(0.0, 100.0) / 100.0 * ch).max(0.0);
+                            if fh > 0.5 {
+                                let col = if *v >= 85.0 {
+                                    egui::Color32::from_rgb(216, 166, 87)
+                                } else {
+                                    fcol
+                                };
+                                painter.rect_filled(
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(x0, y0 + ch - fh),
+                                        egui::pos2(x0 + cw, y0 + ch),
+                                    ),
+                                    2.0,
+                                    col,
+                                );
+                            }
+                        }
+                    }
+                    "net" => {
+                        let a = w.opacity.unwrap_or(1.0);
+                        let tcol = c32a(&w.color, egui::Color32::WHITE, a);
+                        let lcol = c32a(&w.label_color.clone().or_else(|| w.color.clone()), MUTED, a);
+                        let down = self.stats.get("net_down").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let up = self.stats.get("net_up").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let ping = self.stats.get("ping").and_then(|x| x.as_i64()).unwrap_or(0);
+                        let sz = w.value_size.unwrap_or((r.height() * 0.34).max(12.0));
+                        let lsz = w.label_size.unwrap_or((sz * 0.42).max(8.0));
+                        let fam = fams[i].clone();
+                        painter.text(
+                            r.min + egui::vec2(4.0, 2.0),
+                            egui::Align2::LEFT_TOP,
+                            format!("\u{2193} {:.1} MB/s", down),
+                            egui::FontId::new(sz, fam.clone()),
+                            tcol,
+                        );
+                        painter.text(
+                            r.min + egui::vec2(4.0, 2.0 + sz * 0.95),
+                            egui::Align2::LEFT_TOP,
+                            format!("\u{2191} {:.1} MB/s", up),
+                            egui::FontId::new(sz, fam.clone()),
+                            tcol,
+                        );
+                        if ping > 0 {
+                            painter.text(
+                                r.right_bottom() + egui::vec2(-4.0, -2.0),
+                                egui::Align2::RIGHT_BOTTOM,
+                                format!("{ping} ms"),
+                                egui::FontId::new(lsz, fam),
+                                lcol,
                             );
                         }
                     }
@@ -3182,6 +3304,8 @@ if self.sel == Some(i) {
                             ("FPS", "fps"),
                             ("Spectrum", "spectrum"),
                             ("Lyrics", "lyrics"),
+                            ("Cores", "cores"),
+                            ("Network", "net"),
                         ] {
                             if ui.button(label).clicked() {
                                 self.add(k);
@@ -3389,7 +3513,7 @@ if self.sel == Some(i) {
                                 egui::ComboBox::from_id_salt("m")
                                     .selected_text(old_metric.clone())
                                     .show_ui(ui, |ui| {
-                                        for m in ["cpu", "cpu_temp", "gpu", "gpu_temp", "ram", "ram_pct", "disk", "disk_pct", "uptime"] {
+                                        for m in ["cpu", "cpu_temp", "gpu", "gpu_temp", "gpu_power", "gpu_fan", "vram", "vram_pct", "ram", "ram_pct", "disk", "disk_pct", "uptime", "net_down", "net_up", "ping"] {
                                             ui.selectable_value(w.metric.get_or_insert_with(|| "cpu".into()), m.to_string(), m);
                                         }
                                     });
@@ -3618,6 +3742,16 @@ if self.sel == Some(i) {
                     ui.add(egui::Slider::new(&mut self.scrim, 0.0..=0.9).show_value(true));
                 });
                 ui.add_space(10.0);
+                if ui
+                    .checkbox(
+                        &mut self.album,
+                        egui::RichText::new("Tint accents from cover art").size(12.0),
+                    )
+                    .changed()
+                {
+                    // any colour set to "album" follows the current cover art
+                }
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Theme").size(11.0).color(MUTED));
                     ui.add(egui::TextEdit::singleline(&mut self.theme_name).desired_width(130.0));
@@ -3630,7 +3764,7 @@ if self.sel == Some(i) {
                     ui.label(egui::RichText::new(&self.status).size(11.0).color(MUTED));
                 }
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("Drag a layer by its grip · drag the canvas to move · corner handle resizes").size(11.0).color(MUTED));
+                ui.label(egui::RichText::new("Drag a layer by its grip Ã‚Â· drag the canvas to move Ã‚Â· corner handle resizes").size(11.0).color(MUTED));
             });
         });
     }
@@ -3798,6 +3932,73 @@ fn paint_widgets(
                     _ => w.text.clone().unwrap_or_default(),
                 };
                 painter.text(rr.min, egui::Align2::LEFT_TOP, txt, egui::FontId::proportional(fsz), c32a(&w.color, egui::Color32::WHITE, op));
+            }
+            "cores" => {
+                let cores: Vec<f32> = stats
+                    .get("cores")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect())
+                    .unwrap_or_default();
+                let n = cores.len().max(1);
+                let cols = w.bars.unwrap_or(4).clamp(1, 8) as usize;
+                let rows = (n + cols - 1) / cols;
+                let gap = 3.0 * s;
+                let cw = (rr.width() - gap * (cols as f32 - 1.0)).max(1.0) / cols as f32;
+                let ch = (rr.height() - gap * (rows as f32 - 1.0)).max(1.0) / rows as f32;
+                let tcol = c32a(&w.bg, egui::Color32::from_rgb(27, 33, 38), op);
+                let fcol = c32a(&w.color, ACCENT, op);
+                for (i, v) in cores.iter().enumerate().take(cols * rows) {
+                    let cx = (i % cols) as f32;
+                    let cy = (i / cols) as f32;
+                    let x0 = rr.min.x + cx * (cw + gap);
+                    let y0 = rr.min.y + cy * (ch + gap);
+                    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(cw, ch)), 2.0 * s, tcol);
+                    let fh = (v.clamp(0.0, 100.0) / 100.0 * ch).max(0.0);
+                    if fh > 0.5 {
+                        let col = if *v >= 85.0 {
+                            egui::Color32::from_rgb(216, 166, 87)
+                        } else {
+                            fcol
+                        };
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(egui::pos2(x0, y0 + ch - fh), egui::pos2(x0 + cw, y0 + ch)),
+                            2.0 * s,
+                            col,
+                        );
+                    }
+                }
+            }
+            "net" => {
+                let tcol = c32a(&w.color, egui::Color32::WHITE, op);
+                let lcol = c32a(&w.label_color.clone().or_else(|| w.color.clone()), MUTED, op);
+                let down = stats.get("net_down").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let up = stats.get("net_up").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let ping = stats.get("ping").and_then(|x| x.as_i64()).unwrap_or(0);
+                let sz = (w.value_size.unwrap_or(22.0) * s).max(8.0);
+                let lsz = (w.label_size.unwrap_or(11.0) * s).max(6.0);
+                painter.text(
+                    rr.min + egui::vec2(4.0 * s, 2.0 * s),
+                    egui::Align2::LEFT_TOP,
+                    format!("\u{2193} {:.1} MB/s", down),
+                    egui::FontId::proportional(sz),
+                    tcol,
+                );
+                painter.text(
+                    rr.min + egui::vec2(4.0 * s, 2.0 * s + sz * 0.95),
+                    egui::Align2::LEFT_TOP,
+                    format!("\u{2191} {:.1} MB/s", up),
+                    egui::FontId::proportional(sz),
+                    tcol,
+                );
+                if ping > 0 {
+                    painter.text(
+                        rr.right_bottom() + egui::vec2(-4.0 * s, -2.0 * s),
+                        egui::Align2::RIGHT_BOTTOM,
+                        format!("{ping} ms"),
+                        egui::FontId::proportional(lsz),
+                        lcol,
+                    );
+                }
             }
             "lyrics" => {
                 let n = w.lines.unwrap_or(3).clamp(1, 8) as usize;
