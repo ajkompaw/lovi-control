@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- **Album palette now previews in the Designer.** The canvas and LCD preview resolve `album` colours from the same `np-art.png` cover art the daemon uses, and the theme thumbnails do too, so what you see is what the panel shows.
+- Loading a theme now restores its `palette` flag as well, so switching between themes doesn't leave tinting stuck on or off.
+
 ## 0.5.1
 
 - **Panel tab scrolls.** The page sat directly in the central panel, so everything below "Burn-in guard" was clipped on shorter windows. It now lives in a page-level scroll area like the Designer, and the test patterns and Back to theme button are reachable.

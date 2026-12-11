@@ -1072,7 +1072,7 @@ impl App {
             match self.lcd_mode {
                 0 => {
                     painter.rect_filled(rect, 0.0, c32(&self.lcd_bg, egui::Color32::from_rgb(10, 14, 20)));
-                    paint_widgets(&painter, rect, &self.lcd_widgets, &self.designer.stats, &self.designer.hist, &self.designer.np, &self.designer.wx, &self.designer.fpsv, &self.designer.specv, &self.designer.lyrv);
+                    paint_widgets(&painter, rect, &self.lcd_widgets, if self.designer.album { self.designer.np_accent } else { None }, &self.designer.stats, &self.designer.hist, &self.designer.np, &self.designer.wx, &self.designer.fpsv, &self.designer.specv, &self.designer.lyrv);
                 }
                 _ => {
                     let texture = if self.lcd_mode == 2 { self.live_tex.as_ref() } else { self.tex.as_ref() };
@@ -1810,7 +1810,7 @@ struct Designer {
     anim: HashMap<String, f32>,
     theme_name: String,
     theme_files: Vec<String>,
-    theme_cache: HashMap<String, (Option<String>, f32, Vec<W>)>,
+    theme_cache: HashMap<String, (Option<String>, f32, Vec<W>, bool)>,
     font_list: Vec<(String, String)>,
     fam_map: HashMap<String, egui::FontFamily>,
     fonts_dirty: bool,
@@ -1819,6 +1819,7 @@ struct Designer {
     np: serde_json::Value,
     np_art: Option<egui::TextureHandle>,
     np_art_key: String,
+    np_accent: Option<egui::Color32>,
     last_np: Instant,
     wx: serde_json::Value,
     wx_city: String,
@@ -2007,6 +2008,7 @@ impl Designer {
             np: serde_json::Value::Null,
             np_art: None,
             np_art_key: String::new(),
+            np_accent: None,
             last_np: Instant::now() - Duration::from_secs(5),
             wx: serde_json::Value::Null,
             wx_city: String::new(),
@@ -2063,11 +2065,12 @@ impl Designer {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
                         let bg = v.get("bg").and_then(|x| x.as_str()).map(|s| s.to_string());
                         let scrim = v.get("scrim").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+                        let pal = v.get("palette").and_then(|x| x.as_str()) == Some("album");
                         let ws: Vec<W> = v
                             .get("widgets")
                             .and_then(|x| serde_json::from_value(x.clone()).ok())
                             .unwrap_or_default();
-                        self.theme_cache.insert(n.clone(), (bg, scrim, ws));
+                        self.theme_cache.insert(n.clone(), (bg, scrim, ws, pal));
                     }
                 }
                 self.theme_files.push(n);
@@ -2076,9 +2079,10 @@ impl Designer {
     }
 
     fn load_theme(&mut self, name: &str) {
-        if let Some((bg, scrim, ws)) = self.theme_cache.get(name) {
+        if let Some((bg, scrim, ws, pal)) = self.theme_cache.get(name) {
             self.widgets = ws.clone();
             self.scrim = *scrim;
+            self.album = *pal;
             self.theme_name = name.to_string();
             let _ = bg;
         }
@@ -2123,6 +2127,7 @@ impl Designer {
                 self.np_art = None;
                 if let Ok(img) = image::open(app_dir().join("np-art.png")) {
                     let rgb = img.to_rgb8();
+                    self.np_accent = Some(album_accent_rgb(&rgb));
                     let ci = egui::ColorImage::from_rgb(
                         [rgb.width() as usize, rgb.height() as usize],
                         rgb.as_raw(),
@@ -2423,7 +2428,7 @@ impl Designer {
                         {
                             let p = ui.painter_at(rect);
                             p.rect_filled(rect, 8.0, egui::Color32::from_rgb(10, 12, 14));
-                            if let Some((bg, _scrim, ws)) = cache.get(&name) {
+                            if let Some((bg, _scrim, ws, pal)) = cache.get(&name) {
                                 p.rect_filled(
                                     rect.shrink(1.0),
                                     8.0,
@@ -2442,6 +2447,7 @@ impl Designer {
                                     &p,
                                     inner,
                                     ws,
+                                    if *pal { self.np_accent } else { None },
                                     &sample,
                                     &self.hist,
                                     &self.np,
@@ -2576,7 +2582,16 @@ impl Designer {
                 fams.push(self.family_for(ctx, &wc));
             }
             // draw widgets
-            for (i, w) in self.widgets.iter().enumerate() {
+            let accent = if self.album { self.np_accent } else { None };
+            for (i, w0) in self.widgets.iter().enumerate() {
+                let tinted;
+                let w: &W = match accent {
+                    Some(a) => {
+                        tinted = tint_widget(w0, a);
+                        &tinted
+                    }
+                    None => w0,
+                };
                 let r = to_screen(self.bbox(w));
                 match w.kind.as_str() {
                     "text" | "clock" | "metric" | "date" => {
@@ -3899,10 +3914,53 @@ fn wx_icon_gui(p: &egui::Painter, cx: f32, cy: f32, s: f32, code: i32, night: bo
     }
 }
 
+/// Same heuristic as the daemon: the average of saturated, mid-bright pixels.
+fn album_accent_rgb(img: &RgbImage) -> egui::Color32 {
+    let (mut r, mut g, mut b, mut n) = (0f64, 0f64, 0f64, 0f64);
+    for px in img.pixels() {
+        let (rf, gf, bf) = (
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+        );
+        let mx = rf.max(gf).max(bf);
+        let mn = rf.min(gf).min(bf);
+        let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+        if sat > 0.35 && mx > 0.25 && mx < 0.95 {
+            r += px[0] as f64;
+            g += px[1] as f64;
+            b += px[2] as f64;
+            n += 1.0;
+        }
+    }
+    if n < 10.0 {
+        return egui::Color32::from_rgb(79, 191, 143);
+    }
+    egui::Color32::from_rgb((r / n) as u8, (g / n) as u8, (b / n) as u8)
+}
+
+/// Resolve symbolic `album` colours before painting so the preview matches the panel.
+fn tint_widget(w: &W, accent: egui::Color32) -> W {
+    let hex = format!("#{:02X}{:02X}{:02X}", accent.r(), accent.g(), accent.b());
+    let mut c = w.clone();
+    let fix = |o: &mut Option<String>| {
+        if o.as_deref() == Some("album") {
+            *o = Some(hex.clone());
+        }
+    };
+    fix(&mut c.color);
+    fix(&mut c.bg);
+    fix(&mut c.label_color);
+    fix(&mut c.value_color);
+    fix(&mut c.gradient_color);
+    c
+}
+
 fn paint_widgets(
     painter: &egui::Painter,
     rect: egui::Rect,
     widgets: &[W],
+    accent: Option<egui::Color32>,
     stats: &serde_json::Value,
     hist: &HashMap<String, VecDeque<f32>>,
     np: &serde_json::Value,
@@ -3918,7 +3976,15 @@ fn paint_widgets(
             egui::vec2(w.max(4) as f32 * s, h.max(4) as f32 * s),
         )
     };
-    for w in widgets {
+    for w0 in widgets {
+        let tinted;
+        let w: &W = match accent {
+            Some(a) => {
+                tinted = tint_widget(w0, a);
+                &tinted
+            }
+            None => w0,
+        };
         let rr = m(w.x, w.y, w.w, w.h);
         let op = w.opacity.unwrap_or(1.0);
         let fsz = (w.h as f32 * 0.72 * s).max(6.0);
