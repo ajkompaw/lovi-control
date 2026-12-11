@@ -116,6 +116,20 @@ fn set_autostart(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn load_panel_cfg() -> PanelCfgUi {
+    std::fs::read_to_string(app_dir().join("panel-config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<PanelCfgUi>(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_panel_cfg(c: &PanelCfgUi) {
+    let _ = std::fs::write(
+        app_dir().join("panel-config.json"),
+        serde_json::to_string_pretty(c).unwrap_or_default(),
+    );
+}
+
 fn glog(msg: &str) {
     use std::io::Write;
     let p = app_dir().join("gui.log");
@@ -234,6 +248,33 @@ fn start_player(path: &Path, h: u32) -> Option<Player> {
     Some(Player { child, rx, h })
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+struct PanelCfgUi {
+    #[serde(default = "pc_one")] brightness: f32,
+    #[serde(default)] burn_in: bool,
+    #[serde(default = "pc_sixty")] shift_min: u32,
+    #[serde(default = "pc_two")] shift_px: i32,
+    #[serde(default)] auto_dim: bool,
+    #[serde(default = "pc_ten")] dim_after_min: u32,
+    #[serde(default = "pc_quarter")] dim_level: f32,
+    #[serde(default)] night: bool,
+    #[serde(default = "pc_ns")] night_start: String,
+    #[serde(default = "pc_ne")] night_end: String,
+    #[serde(default)] rotate: Option<u32>,
+}
+fn pc_one() -> f32 { 1.0 }
+fn pc_sixty() -> u32 { 60 }
+fn pc_two() -> i32 { 2 }
+fn pc_ten() -> u32 { 10 }
+fn pc_quarter() -> f32 { 0.25 }
+fn pc_ns() -> String { "23:30".into() }
+fn pc_ne() -> String { "07:00".into() }
+impl Default for PanelCfgUi {
+    fn default() -> Self {
+        Self { brightness: 1.0, burn_in: false, shift_min: 60, shift_px: 2, auto_dim: false, dim_after_min: 10, dim_level: 0.25, night: false, night_start: "23:30".into(), night_end: "07:00".into(), rotate: None }
+    }
+}
+
 struct App {
     // preview image + original dimensions
     src: Option<RgbImage>,
@@ -276,6 +317,10 @@ struct App {
     lcd_theme_loaded: String,
     lcd_bg: Option<String>,
     startup: bool,
+    pcfg: PanelCfgUi,
+    pinfo: serde_json::Value,
+    pevents: Vec<(String, String, String)>,
+    last_panel: Instant,
 }
 
 impl Default for App {
@@ -316,6 +361,10 @@ impl Default for App {
             lcd_theme_loaded: String::new(),
             lcd_bg: None,
             startup: autostart_enabled(),
+            pcfg: load_panel_cfg(),
+            pinfo: serde_json::Value::Null,
+            pevents: Vec::new(),
+            last_panel: Instant::now() - Duration::from_secs(5),
         }
     }
 }
@@ -575,7 +624,7 @@ impl App {
                     self.theme = t.to_string();
                 }
                 if let Some(t) = v.get("tab").and_then(|x| x.as_u64()) {
-                    self.tab = (t as usize).min(2);
+                    self.tab = (t as usize).min(3);
                 }
                 if let Some(d) = v.get("dview").and_then(|x| x.as_u64()) {
                     self.designer.view = (d as usize).min(1);
@@ -727,6 +776,234 @@ impl App {
 }
 
 impl App {
+    fn push_cmd(&self, v: serde_json::Value) {
+        let dir = app_dir();
+        let tmp = dir.join("command.tmp");
+        if std::fs::write(&tmp, v.to_string()).is_ok() {
+            let _ = std::fs::rename(tmp, dir.join("command.json"));
+        }
+    }
+
+    fn panel_ui(&mut self, ui: &mut egui::Ui) {
+        let mut dirty = false;
+        let mono = |s: String| {
+            egui::RichText::new(s)
+                .size(11.0)
+                .family(egui::FontFamily::Monospace)
+                .color(SUB)
+        };
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(500.0);
+
+                section_label(ui, "Link");
+                ui.add_space(8.0);
+                let fw = self.pinfo.get("fw").and_then(|x| x.as_str()).unwrap_or("?");
+                let model = self.pinfo.get("model").and_then(|x| x.as_str()).unwrap_or("-");
+                let uid = self.pinfo.get("uid").and_then(|x| x.as_str()).unwrap_or("-");
+                let angle = self.pinfo.get("angle").and_then(|x| x.as_i64()).unwrap_or(0);
+                let hwb = self
+                    .pinfo
+                    .get("hardware_brightness")
+                    .and_then(|x| x.as_i64())
+                    .unwrap_or(0);
+                for (k, v) in [
+                    ("Status", self.status.clone()),
+                    ("Port", "COM3 · 2 Mbaud".to_string()),
+                    ("Firmware", fw.to_string()),
+                    ("Model", model.to_string()),
+                    ("UID", uid.to_string()),
+                    ("Native angle", format!("{angle}°")),
+                    ("Hardware brightness", format!("{hwb}%")),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [150.0, 18.0],
+                            egui::Label::new(egui::RichText::new(k).size(11.0).color(MUTED)),
+                        );
+                        ui.label(mono(v));
+                    });
+                }
+
+                ui.add_space(18.0);
+                hairline(ui);
+                ui.add_space(18.0);
+
+                section_label(ui, "Display");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [150.0, 18.0],
+                        egui::Label::new(egui::RichText::new("Brightness").size(11.0).color(MUTED)),
+                    );
+                    if ui
+                        .add(egui::Slider::new(&mut self.pcfg.brightness, 0.15..=1.0).show_value(false))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    ui.label(mono(format!("{:.0}%", self.pcfg.brightness * 100.0)));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [150.0, 18.0],
+                        egui::Label::new(egui::RichText::new("Orientation").size(11.0).color(MUTED)),
+                    );
+                    let cur = self.pcfg.rotate.unwrap_or(270);
+                    for d in [0u32, 90, 180, 270] {
+                        if ui.selectable_label(cur == d, format!("{d}°")).clicked() {
+                            self.pcfg.rotate = Some(d);
+                            dirty = true;
+                        }
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("270° is correct for this model; change it only if the panel is remounted")
+                        .size(11.0)
+                        .color(MUTED),
+                );
+
+                ui.add_space(18.0);
+                hairline(ui);
+                ui.add_space(18.0);
+
+                section_label(ui, "Burn-in guard");
+                ui.add_space(8.0);
+                if ui.checkbox(&mut self.pcfg.burn_in, "Pixel shift").changed() {
+                    dirty = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [150.0, 18.0],
+                        egui::Label::new(egui::RichText::new("Shift every").size(11.0).color(MUTED)),
+                    );
+                    if ui
+                        .add(egui::DragValue::new(&mut self.pcfg.shift_min).range(5..=240))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    ui.label(mono("min".into()));
+                    ui.add_space(10.0);
+                    if ui
+                        .add(egui::DragValue::new(&mut self.pcfg.shift_px).range(1..=8))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    ui.label(mono("px".into()));
+                });
+                if ui.checkbox(&mut self.pcfg.auto_dim, "Dim when idle").changed() {
+                    dirty = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [150.0, 18.0],
+                        egui::Label::new(egui::RichText::new("After").size(11.0).color(MUTED)),
+                    );
+                    if ui
+                        .add(egui::DragValue::new(&mut self.pcfg.dim_after_min).range(1..=120))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    ui.label(mono("min ·".into()));
+                    if ui
+                        .add(egui::Slider::new(&mut self.pcfg.dim_level, 0.05..=1.0).show_value(false))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    ui.label(mono(format!("{:.0}%", self.pcfg.dim_level * 100.0)));
+                });
+                if ui.checkbox(&mut self.pcfg.night, "Panel off at night").changed() {
+                    dirty = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [150.0, 18.0],
+                        egui::Label::new(egui::RichText::new("Off from / to").size(11.0).color(MUTED)),
+                    );
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut self.pcfg.night_start).desired_width(64.0))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut self.pcfg.night_end).desired_width(64.0))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    ui.label(mono("HH:MM".into()));
+                });
+
+                ui.add_space(18.0);
+                hairline(ui);
+                ui.add_space(18.0);
+
+                section_label(ui, "Test patterns");
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (label, name) in [
+                        ("Colour bars", "bars"),
+                        ("Ramp", "ramp"),
+                        ("Gamma steps", "steps"),
+                        ("Grid", "grid"),
+                        ("White", "white"),
+                        ("Grey", "grey"),
+                        ("Red", "red"),
+                        ("Green", "green"),
+                        ("Blue", "blue"),
+                        ("Black", "black"),
+                    ] {
+                        if ghost_button(ui, label).clicked() {
+                            self.push_cmd(serde_json::json!({"mode":"test","test":name}));
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+                if primary_button(ui, "Back to theme").clicked() {
+                    self.push_cmd(serde_json::json!({"mode":"dashboard","theme": self.lcd_theme}));
+                }
+            });
+
+            ui.add_space(28.0);
+
+            ui.vertical(|ui| {
+                ui.set_width(300.0);
+                section_label(ui, "Recent link events");
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("pev")
+                    .max_height(520.0)
+                    .show(ui, |ui| {
+                        if self.pevents.is_empty() {
+                            ui.label(egui::RichText::new("No events yet").size(11.0).color(MUTED));
+                        }
+                        for (t, kind, msg) in &self.pevents {
+                            let col = if kind == "error" {
+                                DANGER
+                            } else if kind == "connect" {
+                                ACCENT
+                            } else {
+                                SUB
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(mono(t.clone()));
+                                ui.label(egui::RichText::new(msg).size(11.0).color(col));
+                            });
+                        }
+                    });
+            });
+        });
+        if dirty {
+            save_panel_cfg(&self.pcfg);
+            self.status = "Panel settings saved".into();
+        }
+    }
+
     fn lcd_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.lcd_theme_loaded != self.lcd_theme {
             let p = app_dir().join("themes").join(format!("{}.json", self.lcd_theme));
@@ -871,6 +1148,27 @@ impl eframe::App for App {
         self.poll_status();
         self.designer.tick(ctx);
         self.designer.apply_fonts(ctx);
+        if self.last_panel.elapsed() > Duration::from_secs(2) {
+            self.last_panel = Instant::now();
+            if let Ok(t) = std::fs::read_to_string(app_dir().join("panel.json")) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                    self.pinfo = v;
+                }
+            }
+            let mut ev = Vec::new();
+            if let Ok(t) = std::fs::read_to_string(app_dir().join("link-events.jsonl")) {
+                for line in t.lines().rev().take(40) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                        ev.push((
+                            v.get("t").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            v.get("kind").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            v.get("msg").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        ));
+                    }
+                }
+            }
+            self.pevents = ev;
+        }
         if self.last_save.elapsed() > Duration::from_secs(1) {
             self.last_save = Instant::now();
             self.save_state();
@@ -902,7 +1200,7 @@ impl eframe::App for App {
                 ui.add_space(28.0);
                 ui.label(egui::RichText::new("Workspace").size(11.0).color(MUTED));
                 ui.add_space(6.0);
-                for (idx, name) in [(0usize, "Media"), (1, "Designer"), (2, "LCD")] {
+                for (idx, name) in [(0usize, "Media"), (1, "Designer"), (2, "LCD"), (3, "Panel")] {
                     let sel = self.tab == idx;
                     let (rect, resp) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 32.0),
@@ -991,6 +1289,7 @@ impl eframe::App for App {
                 let (title, subtitle) = match self.tab {
                     1 => ("Designer", "Widgets, properties and themes"),
                     2 => ("LCD", "What the panel shows"),
+                    3 => ("Panel", "Link, display and burn-in"),
                     _ => ("Media", "Photo, video and crop"),
                 };
                 ui.label(egui::RichText::new(title).size(20.0).color(TEXT));
@@ -999,6 +1298,10 @@ impl eframe::App for App {
                 ui.add_space(18.0);
                 ui.separator();
                 ui.add_space(18.0);
+                if self.tab == 3 {
+                    self.panel_ui(ui);
+                    return;
+                }
                 if self.tab == 2 {
                     self.lcd_ui(ui, ctx);
                     return;

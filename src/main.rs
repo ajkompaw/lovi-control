@@ -10,6 +10,7 @@ mod smtc;
 mod fps;
 mod audio;
 mod lyrics;
+mod panel;
 mod weather;
 
 use ab_glyph::{FontArc, PxScale};
@@ -202,6 +203,8 @@ struct Command {
     format: Option<String>,
     #[serde(default)]
     video: Option<bool>,
+    #[serde(default)]
+    test: Option<String>,
 }
 
 impl Default for Command {
@@ -215,6 +218,7 @@ impl Default for Command {
             rotate: None,
                     format: None,
             video: None,
+            test: None,
         }
     }
 }
@@ -2112,6 +2116,8 @@ fn main() -> Result<()> {
             let mut fx = FpsView::default();
             let spec = audio::start();
             let mut ly = LyrState::default();
+            let mut pcfg = panel::load(&dir);
+            let mut pcfg_stamp = fs::metadata(dir.join("panel-config.json")).ok().and_then(|m| m.modified().ok());
             let mut ly_key = String::new();
             let (lytx, lyrx) = std::sync::mpsc::channel::<(String, Option<Vec<lyrics::Line>>)>();
             let mut stats_last = Instant::now() - Duration::from_secs(5);
@@ -2129,6 +2135,16 @@ fn main() -> Result<()> {
                     }
                 }
 
+                {
+                    let stamp = fs::metadata(dir.join("panel-config.json")).ok().and_then(|m| m.modified().ok());
+                    if stamp != pcfg_stamp {
+                        pcfg_stamp = stamp;
+                        pcfg = panel::load(&dir);
+                        if let Some(r) = pcfg.rotate {
+                            rotate = r % 360;
+                        }
+                    }
+                }
                 if stats_last.elapsed() >= Duration::from_secs(1) {
                     st = sensors.read();
                     stats_last = Instant::now();
@@ -2170,11 +2186,38 @@ fn main() -> Result<()> {
                     match Link::open() {
                         Ok(mut l) => {
                             std::thread::sleep(Duration::from_millis(120));
-                            let info = l.info().unwrap_or_default();
+                            let mut info = serde_json::Value::Null;
+                            for attempt in 0..3 {
+                                if let Ok(v) = l.info() {
+                                    let good = v
+                                        .get("version")
+                                        .and_then(|x| x.as_str())
+                                        .map(|s| s != "?")
+                                        .unwrap_or(false);
+                                    info = v;
+                                    if good {
+                                        break;
+                                    }
+                                }
+                                if attempt < 2 {
+                                    std::thread::sleep(Duration::from_millis(150));
+                                }
+                            }
                             let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
                             l.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
                             rotate = info.get("angle").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(270);
                             log_line(&format!("connected fw {ver} angle {rotate}"));
+                            let pj = serde_json::json!({
+                                "fw": ver,
+                                "uid": info.get("uid").and_then(|v| v.as_str()).unwrap_or(""),
+                                "model": info.get("model").and_then(|v| v.as_str()).unwrap_or(""),
+                                "angle": rotate,
+                                "w": W,
+                                "h": H,
+                                "hardware_brightness": info.get("brightness").and_then(|v| v.as_u64()).unwrap_or(100),
+                            });
+                            let _ = fs::write(dir.join("panel.json"), pj.to_string());
+                            panel::append_event(&dir, "connect", &format!("fw {ver} / angle {rotate}"));
                             link = Some(l);
                         }
                         Err(e) => {
@@ -2238,10 +2281,17 @@ fn main() -> Result<()> {
                                     }
                                     apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
                                     widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
-                                    let comp = apply_rotation(frame, rotate);
+                                    let mut comp = if panel::night_now(&pcfg) {
+                                        RgbImage::from_pixel(W, H, Rgb([0, 0, 0]))
+                                    } else {
+                                        let (dx, dy) = panel::shift_offset(&pcfg);
+                                        panel::shift_image(apply_rotation(frame, rotate), dx, dy, BG)
+                                    };
+                                    panel::apply_brightness(&mut comp, panel::effective_brightness(&pcfg));
                                     let data = encode_capped(&comp, 70)?;
                                     if let Err(e) = l.send_jpeg(&data) {
                                         log_line(&format!("overlay send error: {e}"));
+                                        panel::append_event(&dir, "error", &e.to_string());
                                         keep = false;
                                         break 'ov;
                                     }
@@ -2333,7 +2383,13 @@ fn main() -> Result<()> {
                     }
                                 apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
                                 widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
-                                let comp = apply_rotation(frame, rotate);
+                                let mut comp = if panel::night_now(&pcfg) {
+                                    RgbImage::from_pixel(W, H, Rgb([0, 0, 0]))
+                                } else {
+                                    let (dx, dy) = panel::shift_offset(&pcfg);
+                                    panel::shift_image(apply_rotation(frame, rotate), dx, dy, BG)
+                                };
+                                panel::apply_brightness(&mut comp, panel::effective_brightness(&pcfg));
                                 let data = encode_capped(&comp, 240)?;
                                 if let Err(e) = l.send_jpeg(&data) {
                                     log_line(&format!("overlay send error: {e}"));
@@ -2378,6 +2434,7 @@ fn main() -> Result<()> {
                         if let Some((_, _, jpeg)) = &img_cache {
                             if let Err(e) = l.send_jpeg(jpeg) {
                                 log_line(&format!("send error: {e}"));
+                            panel::append_event(&dir, "error", &e.to_string());
                                 keep = false;
                             }
                         }
@@ -2393,6 +2450,36 @@ fn main() -> Result<()> {
                                 last_ka = Instant::now();
                             }
                             if poll_command(&cmd_path, &mut stamp, &mut cmd) { break; }
+                        }
+                    }
+                    "test" => {
+                        let name = cmd.test.clone().unwrap_or_else(|| "bars".into());
+                        if let Some(img) = panel::pattern(&name, &p) {
+                            let mut comp = apply_rotation(img, rotate);
+                            panel::apply_brightness(&mut comp, panel::effective_brightness(&pcfg));
+                            let jpeg = encode_capped(&comp, 160)?;
+                            if let Err(e) = l.send_jpeg(&jpeg) {
+                                log_line(&format!("test send error: {e}"));
+                                panel::append_event(&dir, "error", &e.to_string());
+                                keep = false;
+                            }
+                            if last_status.elapsed() > Duration::from_secs(2) {
+                                write_status(&dir, "test", 1.0, None);
+                                last_status = Instant::now();
+                            }
+                        } else {
+                            write_status(&dir, "test", 0.0, Some("unknown test pattern"));
+                        }
+                        let t0 = Instant::now();
+                        while t0.elapsed() < Duration::from_secs(1) {
+                            std::thread::sleep(Duration::from_millis(200));
+                            if last_ka.elapsed() > Duration::from_millis(1500) {
+                                l.keepalive();
+                                last_ka = Instant::now();
+                            }
+                            if poll_command(&cmd_path, &mut stamp, &mut cmd) {
+                                break;
+                            }
                         }
                     }
                     "video" => {
@@ -2423,7 +2510,26 @@ fn main() -> Result<()> {
                             let mut sent = 0u64;
                             'play: for f in frames {
                                 let Ok(bytes) = fs::read(f) else { continue };
-                                if let Err(e) = l.send_jpeg(&bytes) {
+                                let bright = panel::effective_brightness(&pcfg);
+                                let (sdx, sdy) = panel::shift_offset(&pcfg);
+                                let night = panel::night_now(&pcfg);
+                                let payload = if night || bright < 0.995 || sdx != 0 || sdy != 0 {
+                                    match image::load_from_memory(&bytes) {
+                                        Ok(d) => {
+                                            let mut im = if night {
+                                                RgbImage::from_pixel(W, H, Rgb([0, 0, 0]))
+                                            } else {
+                                                panel::shift_image(d.to_rgb8(), sdx, sdy, BG)
+                                            };
+                                            panel::apply_brightness(&mut im, bright);
+                                            encode_capped(&im, 70).unwrap_or_else(|_| bytes.clone())
+                                        }
+                                        Err(_) => bytes.clone(),
+                                    }
+                                } else {
+                                    bytes.clone()
+                                };
+                                if let Err(e) = l.send_jpeg(&payload) {
                                     log_line(&format!("video send error: {e}"));
                                     keep = false;
                                     break 'play;
@@ -2460,10 +2566,18 @@ fn main() -> Result<()> {
                         }
                         let animated = cfg.widgets.iter().any(|w| w.kind == "spectrum");
                         let bands_now = spec.snapshot();
-                        let img = apply_rotation(render(&cfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &bands_now, &ly), rotate);
+                        let mut img = apply_rotation(render(&cfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &bands_now, &ly), rotate);
+                        if panel::night_now(&pcfg) {
+                            img = RgbImage::from_pixel(W, H, Rgb([0, 0, 0]));
+                        } else {
+                            let (dx, dy) = panel::shift_offset(&pcfg);
+                            img = panel::shift_image(img, dx, dy, BG);
+                        }
+                        panel::apply_brightness(&mut img, panel::effective_brightness(&pcfg));
                         let jpeg = encode_capped(&img, if animated { 120 } else { 200 })?;
                         if let Err(e) = l.send_jpeg(&jpeg) {
                             log_line(&format!("send error: {e}"));
+                            panel::append_event(&dir, "error", &e.to_string());
                             keep = false;
                         }
                         if last_status.elapsed() > Duration::from_secs(2) {

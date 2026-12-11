@@ -32,6 +32,10 @@ No vendor software, no Electron, no background bloat: a small Rust daemon speaks
 
 *`paper`, the built-in light theme: paper-white ground, hairline rules, mono figures and a single accent bar.*
 
+![panel tab](docs/panel.png)
+
+*Panel: link health and firmware, brightness and orientation, burn-in guard, built-in test patterns and a link event log.*
+
 ## Why
 
 The vendor app that ships with these panels is a ~1 GB Electron bundle that idles at roughly **1/3 of a CPU core and ~850 MB of RAM**. This replacement renders the same 480×480 JPEG dashboard from **~40 MB and under 1 % of one core**, and adds features the vendor app never had (theme designer, live media artwork, weather, FPS overlay).
@@ -49,6 +53,7 @@ Measured on the same machine, 60-second samples, same method:
 - **Dashboards** — CPU/GPU/RAM/disk/uptime widgets, animated bars and rings, sparklines, clocks, text, images.
 - **Theme designer** — drag/resize/select widgets on a 480×480 canvas, per-part colours, gradients, opacity (hex + alpha), installed system fonts with bold/italic/underline, z-order, named theme save/load with a live thumbnail grid.
 - **Built-in themes** — `paper` (light), `midnight`, `neon`, `minimal`; anything you save joins them.
+- **Panel tab** — link health, firmware, model and UID, brightness, orientation override, burn-in guard (pixel shift, idle dim, night off), built-in test patterns (colour bars, ramp, gamma steps, grid, solid fields) and a recent link-event log.
 - **Video / image overlays** — play an MKV/MP4 clip behind your widgets, or use a still image, with crop.
 - **Now playing** — title, artist, cover art and progress from the Windows media session (Spotify, YouTube Music, browsers, VLC…), via SMTC.
 - **Audio spectrum** — WASAPI loopback capture (what the speakers are playing, not the microphone) → FFT → 4–64 bars, vertical or mirrored, optional gradient, rendered at 20 fps.

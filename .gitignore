@@ -17,6 +17,9 @@ np-art.png
 weather.json
 weather-config.json
 fps.json
+panel-config.json
+panel.json
+link-events.jsonl
 spectrum.json
 lyrics.json
 *.log

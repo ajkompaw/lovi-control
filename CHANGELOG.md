@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 — Panel tab
+
+A fourth workspace tab for the hardware itself.
+
+- **Link** — live state, port, firmware, model, UID, native angle and the panel's hardware brightness, read from the panel at connect (now retried up to three times, so the usual `fw ?` on the first try is gone).
+- **Display** — software brightness (15–100%), applied in the daemon to every frame (dashboard, overlay, video and test patterns); orientation override 0/90/180/270 for a remounted panel.
+- **Burn-in guard** — pixel shift every N minutes by N pixels, dim after idle for M minutes to a chosen level, and a night window that blanks the panel (`HH:MM` start/end, wraps midnight).
+- **Test patterns** — colour bars (with a 0–100% grey strip), grayscale ramp, gamma steps, alignment grid, and solid white/grey/red/green/blue/black. One click sends it; *Back to theme* restores the current dashboard.
+- **Link event log** — connects and link errors are appended to `link-events.jsonl` (last 120 kept) and shown newest-first in the tab.
+- Settings live in `panel-config.json`; the daemon reloads them on change, no restart.
+
 ## 0.3.8
 
 - **Layer list is now a real reorder surface.** Rows are 32 px, numbered 1-N, each with a grip handle on the left. Seven rows fit before scrolling.
