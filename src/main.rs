@@ -965,6 +965,14 @@ impl NowPlaying {
                 }
             }
         }
+        // Some players expose a title but no thumbnail over SMTC (and a restart
+        // clears memory). Fall back to the last artwork on disk so palette themes
+        // still match the preview.
+        if self.accent.is_none() {
+            if let Ok(img) = image::open(dir.join("np-art.png")) {
+                self.accent = Some(album_accent(&img.to_rgb8()));
+            }
+        }
         let json = match &t {
             Some(t) if t.has_meta() => serde_json::json!({
                 "title": t.title,
@@ -1775,19 +1783,18 @@ fn tune_hex_to_hue(v: &str, hue: f32, sat_floor: f32) -> Option<String> {
     Some(format!("#{nr:02X}{ng:02X}{nb:02X}"))
 }
 
-fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) -> RgbImage {
-    let tinted;
-    let cfg: &Config = if cfg.palette.as_deref() == Some("album") {
-        match np.accent {
-            Some(acc) => {
-                tinted = album_tint(cfg, acc);
-                &tinted
-            }
-            None => cfg,
+/// Resolve cover-art tinting once for a frame: exact `album` colours plus hue-shifted accents.
+fn album_cfg<'a>(cfg: &'a Config, np: &NowPlaying) -> std::borrow::Cow<'a, Config> {
+    if cfg.palette.as_deref() == Some("album") {
+        if let Some(acc) = np.accent {
+            return std::borrow::Cow::Owned(album_tint(cfg, acc));
         }
-    } else {
-        cfg
-    };
+    }
+    std::borrow::Cow::Borrowed(cfg)
+}
+
+fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) -> RgbImage {
+    let cfg = album_cfg(cfg, np);
     let mut img = match cfg.bg.as_deref() {
         Some(s) if !s.starts_with('#') => image::open(s)
             .ok()
@@ -1796,7 +1803,7 @@ fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCac
         _ => RgbImage::from_pixel(W, H, parse_color(&cfg.bg, BG)),
     };
     apply_scrim(&mut img, cfg.scrim.unwrap_or(0.0));
-    widgets_only(&mut img, cfg, st, hist, p, cache, anim, np, wx, fx, sx, ly);
+    widgets_only(&mut img, &cfg, st, hist, p, cache, anim, np, wx, fx, sx, ly);
     img
 }
 
@@ -2545,6 +2552,8 @@ fn main() -> Result<()> {
             let mut ojob: Option<ExtractJob> = None;
             let mut owant: Option<((String, Option<Crop>, u32, u32), Instant)> = None;
             let mut oretry: Option<Instant> = None;
+            let mut album_acc: Option<image::Rgb<u8>> = None;
+            let mut album_acc: Option<image::Rgb<u8>> = None;
             log_line("daemon ready");
 
             loop {
@@ -2792,7 +2801,12 @@ fn main() -> Result<()> {
                                         frame = image::imageops::resize(&frame, W, H, image::imageops::FilterType::Lanczos3);
                                     }
                                     apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
-                                    widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
+                                    let tinted = album_cfg(&ocfg, &np);
+                                    if ocfg.palette.as_deref() == Some("album") && np.accent != album_acc {
+                                        log_line(&format!("overlay album tint: accent={:?}", np.accent));
+                                        album_acc = np.accent;
+                                    }
+                                    widgets_only(&mut frame, &tinted, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
                                     let mut comp = if panel::night_now(&pcfg) {
                                         RgbImage::from_pixel(W, H, Rgb([0, 0, 0]))
                                     } else {
@@ -2894,7 +2908,12 @@ fn main() -> Result<()> {
                                     }
                                 }
                                 apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
-                                widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
+                                let tinted = album_cfg(&ocfg, &np);
+                                if ocfg.palette.as_deref() == Some("album") && np.accent != album_acc {
+                                    log_line(&format!("overlay album tint: accent={:?}", np.accent));
+                                    album_acc = np.accent;
+                                }
+                                widgets_only(&mut frame, &tinted, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
                                 let mut comp = if panel::night_now(&pcfg) {
                                     RgbImage::from_pixel(W, H, Rgb([0, 0, 0]))
                                 } else {

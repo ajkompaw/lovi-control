@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.11
+
+- **Cover-art tinting now applies on the panel in overlay mode.** The dashboard renderer applied `palette: album`, but the overlay paths called `widgets_only` with the raw theme, so video/photo overlays kept the un-tinted colours the preview had already changed.
+- **Accent survives restarts without SMTC artwork.** The accent was only computed when the media session supplied a thumbnail; after a restart (or when the player exposes a title but no art) it stayed `None`, so the panel ignored `album` colours while the GUI preview — which reads `np-art.png` — looked tinted. The daemon now falls back to the last `np-art.png` on disk.
+- Diagnostic log on accent changes: `overlay album tint: accent=Some(Rgb([r, g, b]))`.
+
 ## 0.5.10
 
 - **Live preview no longer slides downward on portrait clips.** The player requested `scale=640:-2` (ffmpeg rounds 640×1024/576 up to 1138) but read frames using a truncated height (1136). Each frame left two rows unread, so the picture walked down the preview while the panel itself was fine. The player now passes an exact integer height to both `scale` and the frame reader, with the same rounding.
