@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.10
+
+- **Live preview no longer slides downward on portrait clips.** The player requested `scale=640:-2` (ffmpeg rounds 640×1024/576 up to 1138) but read frames using a truncated height (1136). Each frame left two rows unread, so the picture walked down the preview while the panel itself was fine. The player now passes an exact integer height to both `scale` and the frame reader, with the same rounding.
+
 ## 0.5.9
 
 - **Portrait (and any clip smaller than the 640 px preview) now loads.** The GUI picked the larger of `ffprobe` size and preview size as the "source" size. A portrait 448×832 clip is upscaled to 640×1188 for the preview, so the GUI believed the source was 640 wide and sent `crop size=640`; ffmpeg rejected `crop=640:640` on a 448 px frame and the panel stayed at 0 frames. ffprobe dimensions are now authoritative and the preview no longer upscales (`scale=w='min(640,iw)':h=-2`).

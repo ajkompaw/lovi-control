@@ -216,12 +216,16 @@ fn ensure_proxy(src: &Path) -> Option<PathBuf> {
 
 fn start_player(path: &Path, h: u32) -> Option<Player> {
     use std::process::Stdio;
+    // Force the exact frame size the reader expects; `scale=:-2` can round to a
+    // different even height and every frame then shifts by a row or two.
+    let h = h.max(2) & !1;
+    let vf = format!("fps=15,scale=640:{h}");
     let mut child = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1", "-i"])
         .arg(path)
         .args([
             "-vf",
-            "fps=15,scale=640:-2",
+            &vf,
             "-f",
             "rawvideo",
             "-pix_fmt",
@@ -480,7 +484,11 @@ impl App {
                 self.rx = None;
                 if video {
                     if let Some(p) = self.path.clone() {
-                        let hh = if sw > 0 { (((PV_W * sh) / sw) / 2) * 2 } else { 180 };
+                        let hh = if sw > 0 {
+                            ((((PV_W as u64 * sh as u64 + sw as u64 / 2) / sw as u64) as u32).max(2)) & !1
+                        } else {
+                            180
+                        };
                         self.player = start_player(&p, hh.max(2));
                         glog(if self.player.is_some() { "live preview started" } else { "live preview failed" });
                     }
