@@ -1980,12 +1980,17 @@ struct ExtractJob {
     key: (String, Option<Crop>, u32, u32),
     rx: std::sync::mpsc::Receiver<Result<Vec<PathBuf>>>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for ExtractJob {
     fn drop(&mut self) {
         self.cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        // Wait for the worker to kill ffmpeg before anything else can touch the cache dir.
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -2000,11 +2005,16 @@ fn spawn_extract(
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let c2 = cancel.clone();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         let res = extract_video_frames(Path::new(&src), fps, crop.as_ref(), rotate, &cache, &c2);
         let _ = tx.send(res);
     });
-    ExtractJob { key, rx, cancel }
+    ExtractJob {
+        key,
+        rx,
+        cancel,
+        handle: Some(handle),
+    }
 }
 
 fn frame_key(path: &str, crop: &Option<Crop>, fps: u32, rotate: u32) -> String {
@@ -2489,8 +2499,10 @@ fn main() -> Result<()> {
             let mut ocache_img: Option<(String, Option<Crop>, RgbImage)> = None;
             let mut vjob: Option<ExtractJob> = None;
             let mut vwant: Option<((String, Option<Crop>, u32, u32), Instant)> = None;
+            let mut vretry: Option<Instant> = None;
             let mut ojob: Option<ExtractJob> = None;
             let mut owant: Option<((String, Option<Crop>, u32, u32), Instant)> = None;
+            let mut oretry: Option<Instant> = None;
             log_line("daemon ready");
 
             loop {
@@ -2651,6 +2663,7 @@ fn main() -> Result<()> {
                             if ocache.is_none() {
                                 if owant.as_ref().map(|(k, _)| k != &key4).unwrap_or(true) {
                                     owant = Some((key4.clone(), Instant::now()));
+                                    oretry = None;
                                 }
                                 let mut done: Option<Result<Vec<PathBuf>>> = None;
                                 if let Some(j) = ojob.take() {
@@ -2671,14 +2684,22 @@ fn main() -> Result<()> {
                                             save_frame_key(&dir.join("frames-overlay.key"), &frame_key(&path, &cmd.crop, fps, 0));
                                             ocache = Some((path.clone(), cmd.crop.clone(), fps, frames));
                                         }
-                                        _ => log_line("overlay video: extract failed"),
+                                        Ok(_) => {
+                                            log_line("overlay video: no frames written");
+                                            oretry = Some(Instant::now() + Duration::from_secs(5));
+                                        }
+                                        Err(e) => {
+                                            log_line(&format!("overlay video: extract failed: {e}"));
+                                            oretry = Some(Instant::now() + Duration::from_secs(5));
+                                        }
                                     }
                                 } else {
                                     let stable = owant
                                         .as_ref()
                                         .map(|(_, t)| t.elapsed() >= Duration::from_millis(700))
                                         .unwrap_or(false);
-                                    if ojob.is_none() && stable {
+                                    let cooled = oretry.map(|t| Instant::now() >= t).unwrap_or(true);
+                                    if ojob.is_none() && stable && cooled {
                                         ojob = Some(spawn_extract(
                                             path.clone(),
                                             fps,
@@ -2953,6 +2974,7 @@ fn main() -> Result<()> {
                         if vid_cache.is_none() {
                             if vwant.as_ref().map(|(k, _)| k != &key4).unwrap_or(true) {
                                 vwant = Some((key4.clone(), Instant::now()));
+                                vretry = None;
                             }
                             let mut done: Option<Result<Vec<PathBuf>>> = None;
                             if let Some(j) = vjob.take() {
@@ -2973,14 +2995,22 @@ fn main() -> Result<()> {
                                         save_frame_key(&dir.join("frames-video.key"), &frame_key(&path, &cmd.crop, fps, rotate));
                                         vid_cache = Some((path.clone(), cmd.crop.clone(), fps, frames));
                                     }
-                                    _ => log_line("video extract failed"),
+                                    Ok(_) => {
+                                        log_line("video extract: no frames written");
+                                        vretry = Some(Instant::now() + Duration::from_secs(5));
+                                    }
+                                    Err(e) => {
+                                        log_line(&format!("video extract failed: {e}"));
+                                        vretry = Some(Instant::now() + Duration::from_secs(5));
+                                    }
                                 }
                             } else {
                                 let stable = vwant
                                     .as_ref()
                                     .map(|(_, t)| t.elapsed() >= Duration::from_millis(700))
                                     .unwrap_or(false);
-                                if vjob.is_none() && stable {
+                                let cooled = vretry.map(|t| Instant::now() >= t).unwrap_or(true);
+                                if vjob.is_none() && stable && cooled {
                                     vjob = Some(spawn_extract(
                                         path.clone(),
                                         fps,

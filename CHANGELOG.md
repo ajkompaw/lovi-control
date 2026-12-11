@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.8
+
+- **Fixed a race when switching videos quickly** (including a portrait clip right after a landscape one). Cancelling an extraction dropped the job but immediately started the next one into the same `frames-video` folder before the old ffmpeg had exited, so both wrote/cleared the directory and the new job failed — logged as `video extract failed` every ~0.5 s with a 0-frame loading screen. The worker is now joined on cancel, so only one writer ever touches the cache.
+- **No more infinite retry spin.** A failed extraction waits 5 s before retrying and logs the real reason (`failed: …` / `no frames written`) instead of `video extract failed` every few hundred ms.
+- Verified portrait 448×832: extracts 201 frames in ~1 s and plays at 20 fps.
+
 ## 0.5.7
 
 - **Fullscreen `video` mode now re-encodes frames for the panel.** Overlay mode always re-encoded its composite (and worked), while plain video mode forwarded ffmpeg's raw JPEGs. ffmpeg's mjpeg output has no JFIF/APP0 header — this panel decodes our encoder's JPEGs but silently ignores those, so it stayed on the last frame it could show (the loading screen). Frames without APP0 (or over 48 KB) are now run through the same `encode_capped` encoder used by overlays and dashboards, capped at 60 KB.
