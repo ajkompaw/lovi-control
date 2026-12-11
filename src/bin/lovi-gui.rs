@@ -321,6 +321,7 @@ struct App {
     pinfo: serde_json::Value,
     pevents: Vec<(String, String, String)>,
     last_panel: Instant,
+    panel_saved: Option<Instant>,
 }
 
 impl Default for App {
@@ -365,6 +366,7 @@ impl Default for App {
             pinfo: serde_json::Value::Null,
             pevents: Vec::new(),
             last_panel: Instant::now() - Duration::from_secs(5),
+            panel_saved: None,
         }
     }
 }
@@ -792,6 +794,26 @@ impl App {
                 .family(egui::FontFamily::Monospace)
                 .color(SUB)
         };
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Changes apply immediately and save automatically")
+                    .size(11.0)
+                    .color(MUTED),
+            );
+            if let Some(t) = self.panel_saved {
+                if t.elapsed() < Duration::from_secs(3) {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Saved").size(11.0).color(ACCENT));
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ghost_button(ui, "Save settings").clicked() {
+                    save_panel_cfg(&self.pcfg);
+                    self.panel_saved = Some(Instant::now());
+                }
+            });
+        });
+        ui.add_space(14.0);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(500.0);
@@ -1000,7 +1022,7 @@ impl App {
         });
         if dirty {
             save_panel_cfg(&self.pcfg);
-            self.status = "Panel settings saved".into();
+            self.panel_saved = Some(Instant::now());
         }
     }
 

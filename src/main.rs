@@ -1794,6 +1794,28 @@ fn poll_lyrics(
     }
 }
 
+fn refresh_panel_cfg(
+    dir: &Path,
+    pcfg: &mut panel::PanelCfg,
+    stamp: &mut Option<SystemTime>,
+    rotate: &mut u32,
+) {
+    let now = fs::metadata(dir.join("panel-config.json"))
+        .ok()
+        .and_then(|m| m.modified().ok());
+    if now != *stamp {
+        *stamp = now;
+        *pcfg = panel::load(dir);
+        if let Some(r) = pcfg.rotate {
+            *rotate = r % 360;
+        }
+        log_line(&format!(
+            "panel config: brightness {:.2} rotate {}",
+            pcfg.brightness, rotate
+        ));
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(|s| s.as_str()).unwrap_or("--dash");
@@ -2080,6 +2102,7 @@ fn main() -> Result<()> {
             let mut theme_stamp_now = theme_stamp(&theme_path);
             let mut img_cache: Option<(String, Option<Crop>, Vec<u8>)> = None;
             let mut vid_cache: Option<(String, Option<Crop>, u32, Vec<PathBuf>)> = None;
+            let mut vid_rot: u32 = 0;
             let mut last_status = Instant::now() - Duration::from_secs(10);
             let mut rotate: u32 = 270;
             let mut last_ka = Instant::now() - Duration::from_secs(5);
@@ -2206,6 +2229,9 @@ fn main() -> Result<()> {
                             let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
                             l.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
                             rotate = info.get("angle").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(270);
+                            if let Some(r) = pcfg.rotate {
+                                rotate = r % 360;
+                            }
                             log_line(&format!("connected fw {ver} angle {rotate}"));
                             let pj = serde_json::json!({
                                 "fw": ver,
@@ -2300,31 +2326,29 @@ fn main() -> Result<()> {
                                     let now = Instant::now();
                                     if next > now { std::thread::sleep(next - now); } else { next = now; }
                                     if sent % 10 == 0 {
+                                        refresh_panel_cfg(&dir, &mut pcfg, &mut pcfg_stamp, &mut rotate);
                                         np.poll_if_due(&dir);
-                                poll_lyrics(&dir, &np, &mut ly, &mut ly_key, &lyrx, &lytx);
                                         poll_lyrics(&dir, &np, &mut ly, &mut ly_key, &lyrx, &lytx);
-                                fx.poll(&dir);
                                         fx.poll(&dir);
-                    fx.poll(&dir);
-                    if let Some(stamp) = fs::metadata(dir.join(weather::CONFIG)).and_then(|m| m.modified()).ok() {
-                        if Some(stamp) != wx_cfg_stamp {
-                            wx_cfg_stamp = Some(stamp);
-                            wx_last = Instant::now() - Duration::from_secs(3600);
-                        }
-                    }
-                    if wx_last.elapsed() >= Duration::from_secs(900) {
-                        wx_last = Instant::now();
-                        if let Some((lat, lon, unit, city)) = weather::read_config(&dir) {
-                            match weather::fetch(lat, lon, &city, &unit) {
-                                Some(w) => {
-                                    weather::save_cache(&dir, &w);
-                                    log_line(&format!("weather: {:.0}C {} {}", w.temp, w.city, weather::label(w.code)));
-                                    wx = Some(w);
-                                }
-                                None => log_line("weather: fetch failed"),
-                            }
-                        }
-                    }
+                                        if let Some(stamp) = fs::metadata(dir.join(weather::CONFIG)).and_then(|m| m.modified()).ok() {
+                                            if Some(stamp) != wx_cfg_stamp {
+                                                wx_cfg_stamp = Some(stamp);
+                                                wx_last = Instant::now() - Duration::from_secs(3600);
+                                            }
+                                        }
+                                        if wx_last.elapsed() >= Duration::from_secs(900) {
+                                            wx_last = Instant::now();
+                                            if let Some((lat, lon, unit, city)) = weather::read_config(&dir) {
+                                                match weather::fetch(lat, lon, &city, &unit) {
+                                                    Some(w) => {
+                                                        weather::save_cache(&dir, &w);
+                                                        log_line(&format!("weather: {:.0}C {} {}", w.temp, w.city, weather::label(w.code)));
+                                                        wx = Some(w);
+                                                    }
+                                                    None => log_line("weather: fetch failed"),
+                                                }
+                                            }
+                                        }
                                         if last_ka.elapsed() > Duration::from_millis(1500) {
                                             l.keepalive();
                                             last_ka = Instant::now();
@@ -2358,29 +2382,29 @@ fn main() -> Result<()> {
                             }
                             if let Some((_, _, bg)) = &ocache_img {
                                 let mut frame = bg.clone();
+                                refresh_panel_cfg(&dir, &mut pcfg, &mut pcfg_stamp, &mut rotate);
                                 np.poll_if_due(&dir);
                                 poll_lyrics(&dir, &np, &mut ly, &mut ly_key, &lyrx, &lytx);
                                 fx.poll(&dir);
-                    fx.poll(&dir);
-                    if let Some(stamp) = fs::metadata(dir.join(weather::CONFIG)).and_then(|m| m.modified()).ok() {
-                        if Some(stamp) != wx_cfg_stamp {
-                            wx_cfg_stamp = Some(stamp);
-                            wx_last = Instant::now() - Duration::from_secs(3600);
-                        }
-                    }
-                    if wx_last.elapsed() >= Duration::from_secs(900) {
-                        wx_last = Instant::now();
-                        if let Some((lat, lon, unit, city)) = weather::read_config(&dir) {
-                            match weather::fetch(lat, lon, &city, &unit) {
-                                Some(w) => {
-                                    weather::save_cache(&dir, &w);
-                                    log_line(&format!("weather: {:.0}C {} {}", w.temp, w.city, weather::label(w.code)));
-                                    wx = Some(w);
+                                if let Some(stamp) = fs::metadata(dir.join(weather::CONFIG)).and_then(|m| m.modified()).ok() {
+                                    if Some(stamp) != wx_cfg_stamp {
+                                        wx_cfg_stamp = Some(stamp);
+                                        wx_last = Instant::now() - Duration::from_secs(3600);
+                                    }
                                 }
-                                None => log_line("weather: fetch failed"),
-                            }
-                        }
-                    }
+                                if wx_last.elapsed() >= Duration::from_secs(900) {
+                                    wx_last = Instant::now();
+                                    if let Some((lat, lon, unit, city)) = weather::read_config(&dir) {
+                                        match weather::fetch(lat, lon, &city, &unit) {
+                                            Some(w) => {
+                                                weather::save_cache(&dir, &w);
+                                                log_line(&format!("weather: {:.0}C {} {}", w.temp, w.city, weather::label(w.code)));
+                                                wx = Some(w);
+                                            }
+                                            None => log_line("weather: fetch failed"),
+                                        }
+                                    }
+                                }
                                 apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
                                 widgets_only(&mut frame, &ocfg, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
                                 let mut comp = if panel::night_now(&pcfg) {
@@ -2485,6 +2509,10 @@ fn main() -> Result<()> {
                     "video" => {
                         let path = cmd.path.clone().unwrap_or_default();
                         let fps = cmd.fps.unwrap_or(20).clamp(1, 60);
+                        if vid_rot != rotate {
+                            vid_rot = rotate;
+                            vid_cache = None;
+                        }
                         let key = (path.clone(), cmd.crop.clone(), fps);
                         let fresh = vid_cache
                             .as_ref()
@@ -2539,6 +2567,7 @@ fn main() -> Result<()> {
                                 let now = Instant::now();
                                 if next > now { std::thread::sleep(next - now); } else { next = now; }
                                 if sent % 10 == 0 {
+                                    refresh_panel_cfg(&dir, &mut pcfg, &mut pcfg_stamp, &mut rotate);
                                     if last_ka.elapsed() > Duration::from_millis(1500) {
                                         l.keepalive();
                                         last_ka = Instant::now();

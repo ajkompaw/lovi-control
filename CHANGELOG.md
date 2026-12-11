@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- **Panel settings now take effect immediately.** The daemon only reloaded `panel-config.json` at the top of its main loop, which video overlays bypass for ~22 s. The reload now also runs inside the overlay, image and video loops (~every 0.5 s), so orientation and brightness changes land within a second or two.
+- **Orientation survives reconnects.** A link drop used to reset rotation to the panel's native angle; the configured override is now re-applied at every connect.
+- **Video mode re-extracts when rotation changes.** Its frame cache is keyed on the rotation, so switching 270 → 90 doesn't keep showing frames baked at the old angle.
+- **Visible save affordance** in the Panel tab: "Changes apply immediately and save automatically", a `Save settings` button, and a green `Saved` confirmation for three seconds after a change.
+
 ## 0.4.0 — Panel tab
 
 A fourth workspace tab for the hardware itself.
