@@ -1906,6 +1906,27 @@ fn draw_loading(p: &Painter, tick: usize, secs: u64, line: &str) -> RgbImage {
     img
 }
 
+fn probe_dims(src: &Path) -> Option<(u32, u32)> {
+    let out = ProcCommand::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(src)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    let mut it = s.trim().split(',');
+    Some((it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?))
+}
+
 /// Extract every Nth frame into `cache`. Runs off the main thread via `spawn_extract`.
 fn extract_video_frames(
     src: &Path,
@@ -1926,6 +1947,27 @@ fn extract_video_frames(
         _ => "",
     };
     // Drop frames *before* cropping/scaling: a 30 fps 4K source pays for 20 fps, not 30.
+    let clamped;
+    let crop = match crop {
+        Some(c) => match probe_dims(src) {
+            Some((cw, ch)) if cw > 0 && ch > 0 => {
+                let mut size = (c.size.min(cw).min(ch)) & !1;
+                size = size.max(2);
+                let x = c.x.min(cw.saturating_sub(size)) & !1;
+                let y = c.y.min(ch.saturating_sub(size)) & !1;
+                if (x, y, size) != (c.x, c.y, c.size) {
+                    log_line(&format!(
+                        "video crop clamped {}x{}+{}+{} -> {}x{}",
+                        c.size, c.size, c.x, c.y, size, size
+                    ));
+                }
+                clamped = Crop { x, y, size };
+                Some(&clamped)
+            }
+            _ => Some(c),
+        },
+        None => None,
+    };
     let vf = match crop {
         Some(c) => format!(
             "fps={fps},crop={s}:{s}:{x}:{y},scale={W}:{H}:flags=fast_bilinear{rot}",

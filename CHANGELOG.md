@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.9
+
+- **Portrait (and any clip smaller than the 640 px preview) now loads.** The GUI picked the larger of `ffprobe` size and preview size as the "source" size. A portrait 448×832 clip is upscaled to 640×1188 for the preview, so the GUI believed the source was 640 wide and sent `crop size=640`; ffmpeg rejected `crop=640:640` on a 448 px frame and the panel stayed at 0 frames. ffprobe dimensions are now authoritative and the preview no longer upscales (`scale=w='min(640,iw)':h=-2`).
+- **Daemon clamps the crop** to the probed source dimensions before extracting, logging `video crop clamped …` instead of failing, so a stale or out-of-range crop can never wedge the panel again.
+- Verified: portrait 448×832 with a deliberately bad `640` crop → clamped to `448×448`, 201 frames in ~1 s, plays at 20 fps.
+
 ## 0.5.8
 
 - **Fixed a race when switching videos quickly** (including a portrait clip right after a landscape one). Cancelling an extraction dropped the job but immediately started the next one into the same `frames-video` folder before the old ffmpeg had exited, so both wrote/cleared the directory and the new job failed — logged as `video extract failed` every ~0.5 s with a 0-frame loading screen. The worker is now joined on cancel, so only one writer ever touches the cache.

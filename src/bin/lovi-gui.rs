@@ -422,7 +422,7 @@ impl App {
                 let ok = Command::new("ffmpeg")
                     .args(["-hide_banner", "-loglevel", "error", "-noautorotate", "-y", "-i"])
                     .arg(&path)
-                    .args(["-frames:v", "1", "-vf", "scale=640:-2"])
+                    .args(["-frames:v", "1", "-vf", "scale=w='min(640,iw)':h=-2"])
                     .arg(&tmp)
                     .creation_flags(CREATE_NO_WINDOW)
         .status()
@@ -434,7 +434,8 @@ impl App {
                         let im = img.to_rgb8();
                         let (pw, ph) = (im.width(), im.height());
                         glog(&format!("still {pw}x{ph}"));
-                        let _ = tx.send(Loaded::Ok(im, sw.max(pw), sh.max(ph), path.clone(), true, Vec::new(), None));
+                        let (dw, dh) = if sw > 0 && sh > 0 { (sw, sh) } else { (pw, ph) };
+                        let _ = tx.send(Loaded::Ok(im, dw, dh, path.clone(), true, Vec::new(), None));
                         return;
                     }
                 }
