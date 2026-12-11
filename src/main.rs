@@ -2679,12 +2679,17 @@ fn main() -> Result<()> {
                                     }
                                     let t0 = owant.as_ref().map(|(_, t)| *t).unwrap_or_else(Instant::now);
                                     let tick = (t0.elapsed().as_millis() / 300) as usize;
+                                    let n = fs::read_dir(dir.join("frames-overlay")).map(|d| d.count()).unwrap_or(0);
                                     let img = apply_rotation(
-                                        draw_loading(&p, tick, t0.elapsed().as_secs(), &format!("{fps} fps - preparing")),
+                                        draw_loading(&p, tick, t0.elapsed().as_secs(), &format!("{fps} fps - {n} frames")),
                                         rotate,
                                     );
                                     if let Ok(j) = encode_capped(&img, 45) {
-                                        let _ = l.send_jpeg(&j);
+                                        if let Err(e) = l.send_jpeg(&j) {
+                                            log_line(&format!("overlay loading send error: {e}"));
+                                            link = None;
+                                            continue;
+                                        }
                                     }
                                     write_status(&dir, "extracting", 0.0, None);
                                     if last_ka.elapsed() > Duration::from_millis(1500) {
@@ -2976,12 +2981,17 @@ fn main() -> Result<()> {
                                 }
                                 let t0 = vwant.as_ref().map(|(_, t)| *t).unwrap_or_else(Instant::now);
                                 let tick = (t0.elapsed().as_millis() / 300) as usize;
+                                let n = fs::read_dir(dir.join("frames-video")).map(|d| d.count()).unwrap_or(0);
                                 let img = apply_rotation(
-                                    draw_loading(&p, tick, t0.elapsed().as_secs(), &format!("{fps} fps - preparing")),
+                                    draw_loading(&p, tick, t0.elapsed().as_secs(), &format!("{fps} fps - {n} frames")),
                                     rotate,
                                 );
                                 if let Ok(j) = encode_capped(&img, 45) {
-                                    let _ = l.send_jpeg(&j);
+                                    if let Err(e) = l.send_jpeg(&j) {
+                                        log_line(&format!("extract loading send error: {e}"));
+                                        link = None;
+                                        continue;
+                                    }
                                 }
                                 write_status(&dir, "extracting", 0.0, None);
                                 if last_ka.elapsed() > Duration::from_millis(1500) {
@@ -3002,6 +3012,7 @@ fn main() -> Result<()> {
                             let mut next = Instant::now();
                             let t_start = Instant::now();
                             let mut sent = 0u64;
+                            log_line(&format!("video play: {} frames @ {fps}", frames.len()));
                             'play: for f in frames {
                                 let Ok(bytes) = fs::read(f) else { continue };
                                 let bright = panel::effective_brightness(&pcfg);

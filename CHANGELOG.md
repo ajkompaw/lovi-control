@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.5
+
+- **Recover from a desynced link during extraction.** Loading frames were sent with errors ignored; if one write failed, the panel could stay on the loading image while the daemon kept "sending" into a dead stream. A failed loading write now drops and reconnects the link instead of continuing.
+- **Loading screen shows progress** — the panel now reads `20 fps - 1234 frames`, counting up, instead of an unchanging "preparing", so it's obvious work is happening.
+- Startup with a matching cache resumes instantly (`reused N frames`), typically under a second.
+
 ## 0.5.4
 
 - **Video extraction no longer freezes the daemon or the panel.** Frames are now produced on a worker thread behind a 0.7 s debounce, so the main loop keeps rendering the "preparing" animation and sending keepalive. Changing the crop/path cancels the old ffmpeg instead of waiting for it; switching to the dashboard during extraction now takes ~0.3 s (was ~2 s and a USB reconnect storm).
