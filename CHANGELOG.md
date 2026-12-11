@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.12
+
+- **Album tint is cached in hot loops.** Overlay and dashboard rendering recomputed the theme clone + HSL rotation for every frame whenever `palette: album` was active. It now recomputes only when the accent changes (per outer pass / track), cutting allocation churn.
+- Removed temporary poll timing logs.
+
+Measured on a 12-core machine at idle-load, with a 445-frame overlay:
+`video` 0.09%, static dashboard 0.14%, overlay with the 7-widget custom theme at 20 fps 1.8% of total CPU (about 20% of one core). Overlay compositing — JPEG decode → scrim → widgets → rotate → JPEG encode → USB — is the cost, not a leak.
+
 ## 0.5.11
 
 - **Cover-art tinting now applies on the panel in overlay mode.** The dashboard renderer applied `palette: album`, but the overlay paths called `widgets_only` with the raw theme, so video/photo overlays kept the un-tinted colours the preview had already changed.

@@ -1795,6 +1795,11 @@ fn album_cfg<'a>(cfg: &'a Config, np: &NowPlaying) -> std::borrow::Cow<'a, Confi
 
 fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) -> RgbImage {
     let cfg = album_cfg(cfg, np);
+    render_raw(&cfg, st, hist, p, cache, anim, np, wx, fx, sx, ly)
+}
+
+/// Like `render`, but `cfg` is already album-tinted (used by hot loops).
+fn render_raw(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) -> RgbImage {
     let mut img = match cfg.bg.as_deref() {
         Some(s) if !s.starts_with('#') => image::open(s)
             .ok()
@@ -2549,6 +2554,7 @@ fn main() -> Result<()> {
             let mut vjob: Option<ExtractJob> = None;
             let mut vwant: Option<((String, Option<Crop>, u32, u32), Instant)> = None;
             let mut vretry: Option<Instant> = None;
+            let mut dash_tint: Option<(Option<Rgb<u8>>, Config)> = None;
             let mut ojob: Option<ExtractJob> = None;
             let mut owant: Option<((String, Option<Crop>, u32, u32), Instant)> = None;
             let mut oretry: Option<Instant> = None;
@@ -2696,6 +2702,7 @@ fn main() -> Result<()> {
                         let theme_here = resolve_theme(cmd.theme.as_ref());
                         let ocfg = load_config(&theme_here)
                             .unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![], palette: None });
+                        let mut tint_memo: Option<(Option<Rgb<u8>>, Config)> = None;
                         let is_video = cmd.video.unwrap_or(false);
                         if is_video {
                             let fps = cmd.fps.unwrap_or(20).clamp(1, 60);
@@ -2801,12 +2808,24 @@ fn main() -> Result<()> {
                                         frame = image::imageops::resize(&frame, W, H, image::imageops::FilterType::Lanczos3);
                                     }
                                     apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
-                                    let tinted = album_cfg(&ocfg, &np);
                                     if ocfg.palette.as_deref() == Some("album") && np.accent != album_acc {
                                         log_line(&format!("overlay album tint: accent={:?}", np.accent));
                                         album_acc = np.accent;
                                     }
-                                    widgets_only(&mut frame, &tinted, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
+                                    let cfg_now: &Config = match (ocfg.palette.as_deref() == Some("album"), np.accent) {
+                                        (true, Some(acc)) => {
+                                            let stale = tint_memo
+                                                .as_ref()
+                                                .map(|(a, _)| *a != Some(acc))
+                                                .unwrap_or(true);
+                                            if stale {
+                                                tint_memo = Some((Some(acc), album_tint(&ocfg, acc)));
+                                            }
+                                            &tint_memo.as_ref().unwrap().1
+                                        }
+                                        _ => &ocfg,
+                                    };
+                                    widgets_only(&mut frame, cfg_now, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
                                     let mut comp = if panel::night_now(&pcfg) {
                                         RgbImage::from_pixel(W, H, Rgb([0, 0, 0]))
                                     } else {
@@ -2908,12 +2927,24 @@ fn main() -> Result<()> {
                                     }
                                 }
                                 apply_scrim(&mut frame, ocfg.scrim.unwrap_or(0.45));
-                                let tinted = album_cfg(&ocfg, &np);
                                 if ocfg.palette.as_deref() == Some("album") && np.accent != album_acc {
                                     log_line(&format!("overlay album tint: accent={:?}", np.accent));
                                     album_acc = np.accent;
                                 }
-                                widgets_only(&mut frame, &tinted, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
+                                let cfg_now: &Config = match (ocfg.palette.as_deref() == Some("album"), np.accent) {
+                                    (true, Some(acc)) => {
+                                        let stale = tint_memo
+                                            .as_ref()
+                                            .map(|(a, _)| *a != Some(acc))
+                                            .unwrap_or(true);
+                                        if stale {
+                                            tint_memo = Some((Some(acc), album_tint(&ocfg, acc)));
+                                        }
+                                        &tint_memo.as_ref().unwrap().1
+                                    }
+                                    _ => &ocfg,
+                                };
+                                widgets_only(&mut frame, cfg_now, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &spec.snapshot(), &ly);
                                 let mut comp = if panel::night_now(&pcfg) {
                                     RgbImage::from_pixel(W, H, Rgb([0, 0, 0]))
                                 } else {
@@ -3176,6 +3207,7 @@ fn main() -> Result<()> {
                         if let Some(now) = theme_stamp(&theme_path) {
                             if Some(now) != theme_stamp_now {
                                 if let Ok(c) = load_config(&theme_path) { cfg = c; log_line("theme reloaded"); }
+                                dash_tint = None;
                                 theme_stamp_now = Some(now);
                             }
                         }
@@ -3195,7 +3227,20 @@ fn main() -> Result<()> {
                         };
                         let animated = cfg_now.widgets.iter().any(|w| w.kind == "spectrum");
                         let bands_now = spec.snapshot();
-                        let mut img = apply_rotation(render(&cfg_now, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &bands_now, &ly), rotate);
+                        let cfg_r: &Config = match (cfg_now.palette.as_deref() == Some("album"), np.accent) {
+                            (true, Some(acc)) => {
+                                let stale = dash_tint
+                                    .as_ref()
+                                    .map(|(a, _)| *a != Some(acc))
+                                    .unwrap_or(true);
+                                if stale {
+                                    dash_tint = Some((Some(acc), album_tint(&cfg_now, acc)));
+                                }
+                                &dash_tint.as_ref().unwrap().1
+                            }
+                            _ => &cfg_now,
+                        };
+                        let mut img = apply_rotation(render_raw(cfg_r, &st, &hist, &p, &mut imgmap, &mut anim, &np, wx.as_ref(), &fx, &bands_now, &ly), rotate);
                         if panel::night_now(&pcfg) {
                             img = RgbImage::from_pixel(W, H, Rgb([0, 0, 0]));
                         } else {
