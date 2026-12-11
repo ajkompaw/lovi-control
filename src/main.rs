@@ -1693,11 +1693,17 @@ fn album_accent(img: &RgbImage) -> Rgb<u8> {
 /// Themes can mark any colour as "album"; it becomes the cover art's dominant hue.
 fn album_tint(cfg: &Config, acc: Rgb<u8>) -> Config {
     let hex = format!("#{:02X}{:02X}{:02X}", acc[0], acc[1], acc[2]);
+    let (hue, asat, _) = rgb_hue(acc[0], acc[1], acc[2]);
+    let sat_floor = (asat * 0.9).max(0.4);
     let mut c = cfg.clone();
-    let fix = |o: &mut Option<String>| {
-        if o.as_deref() == Some("album") {
-            *o = Some(hex.clone());
+    let fix = |o: &mut Option<String>| match o.as_deref() {
+        Some("album") => *o = Some(hex.clone()),
+        Some(v) => {
+            if let Some(nh) = tune_hex_to_hue(v, hue, sat_floor) {
+                *o = Some(nh);
+            }
         }
+        None => {}
     };
     for w in &mut c.widgets {
         fix(&mut w.color);
@@ -1707,6 +1713,66 @@ fn album_tint(cfg: &Config, acc: Rgb<u8>) -> Config {
         fix(&mut w.gradient_color);
     }
     c
+}
+
+/// Hue (0–1), saturation and lightness of a colour.
+fn rgb_hue(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let mx = rf.max(gf).max(bf);
+    let mn = rf.min(gf).min(bf);
+    let l = (mx + mn) / 2.0;
+    let d = mx - mn;
+    if d < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) };
+    let h = if mx == rf {
+        ((gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }) / 6.0
+    } else if mx == gf {
+        ((bf - rf) / d + 2.0) / 6.0
+    } else {
+        ((rf - gf) / d + 4.0) / 6.0
+    };
+    (h, s, l)
+}
+
+fn hsl_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    if s <= 0.0 {
+        let v = (l * 255.0).round() as u8;
+        return (v, v, v);
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let f = |mut t: f32| {
+        if t < 0.0 { t += 1.0; }
+        if t > 1.0 { t -= 1.0; }
+        if t < 1.0 / 6.0 { p + (q - p) * 6.0 * t }
+        else if t < 0.5 { q }
+        else if t < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+        else { p }
+    };
+    (
+        (f(h + 1.0 / 3.0) * 255.0).round() as u8,
+        (f(h) * 255.0).round() as u8,
+        (f(h - 1.0 / 3.0) * 255.0).round() as u8,
+    )
+}
+
+/// Rotate a saturated colour to the cover hue, keeping its lightness so gradients keep their shape.
+fn tune_hex_to_hue(v: &str, hue: f32, sat_floor: f32) -> Option<String> {
+    let t = v.trim().trim_start_matches('#');
+    if t.len() < 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&t[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&t[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&t[4..6], 16).ok()?;
+    let (_, s, l) = rgb_hue(r, g, b);
+    if s < 0.22 || l < 0.08 {
+        return None;
+    }
+    let (nr, ng, nb) = hsl_rgb(hue, s.max(sat_floor).min(1.0), l.clamp(0.10, 0.90));
+    Some(format!("#{nr:02X}{ng:02X}{nb:02X}"))
 }
 
 fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) -> RgbImage {

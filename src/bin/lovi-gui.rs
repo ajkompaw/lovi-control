@@ -1759,7 +1759,7 @@ fn val_of(stats: &serde_json::Value, m: &str) -> (String, f32) {
     }
 }
 
-fn color_row(ui: &mut egui::Ui, label: &str, s: &mut Option<String>) {
+fn color_row(ui: &mut egui::Ui, label: &str, s: &mut Option<String>, accent: Option<egui::Color32>) {
     ui.label(label);
     ui.horizontal(|ui| {
         let mut c = c32(s, egui::Color32::WHITE);
@@ -1772,8 +1772,28 @@ fn color_row(ui: &mut egui::Ui, label: &str, s: &mut Option<String>) {
             *s = Some(hex);
         }
         let mut txt = s.clone().unwrap_or_default();
-        if ui.add(egui::TextEdit::singleline(&mut txt).desired_width(92.0)).changed() {
+        if ui
+            .add(egui::TextEdit::singleline(&mut txt).desired_width(76.0))
+            .changed()
+        {
             *s = Some(txt);
+        }
+        let is_album = s.as_deref() == Some("album");
+        let chip = accent.unwrap_or(ACCENT);
+        let btn = egui::Button::new(
+            egui::RichText::new("album")
+                .size(9.0)
+                .color(if is_album { egui::Color32::BLACK } else { chip }),
+        )
+        .fill(if is_album { chip } else { egui::Color32::TRANSPARENT })
+        .stroke(egui::Stroke::new(1.0, chip))
+        .small();
+        if ui
+            .add(btn)
+            .on_hover_text("Use the current cover art hue for this colour")
+            .clicked()
+        {
+            *s = if is_album { None } else { Some("album".into()) };
         }
     });
     ui.end_row();
@@ -3455,6 +3475,16 @@ if self.sel == Some(i) {
                             }
                         },
                     );
+                    if clicked.is_none() && ui.input(|i| i.pointer.primary_clicked()) {
+                        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                            for (i, r) in rects.iter().enumerate() {
+                                if r.contains(pos) {
+                                    clicked = Some(i);
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     if let Some(c) = clicked {
                         self.sel = Some(c);
                     }
@@ -3512,6 +3542,7 @@ if self.sel == Some(i) {
                     if i < self.widgets.len() {
                         let kind = self.widgets[i].kind.clone();
                         let fonts = self.font_list.clone();
+                        let accent = self.np_accent;
                         let w = &mut self.widgets[i];
                         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
                             ui.label("x"); ui.add(egui::DragValue::new(&mut w.x)); ui.end_row();
@@ -3559,7 +3590,7 @@ if self.sel == Some(i) {
                                 ui.label("active size"); ui.add(egui::DragValue::new(w.value_size.get_or_insert(26.0)).range(8.0..=72.0)); ui.end_row();
                                 ui.label("other size"); ui.add(egui::DragValue::new(w.label_size.get_or_insert(18.0)).range(6.0..=48.0)); ui.end_row();
                                 ui.label("fallback"); ui.text_edit_singleline(w.text.get_or_insert_with(|| "No lyrics".into())); ui.end_row();
-                                color_row(ui, "highlight", &mut w.hl_bg);
+                                color_row(ui, "highlight", &mut w.hl_bg, accent);
                                 ui.label("highlight pad"); ui.add(egui::DragValue::new(w.hl_pad.get_or_insert(10)).range(0..=80)); ui.end_row();
                             }
                             if kind == "spectrum" {
@@ -3576,7 +3607,7 @@ if self.sel == Some(i) {
                                 let mut g = w.gradient.unwrap_or(true);
                                 if ui.checkbox(&mut g, "on").changed() { w.gradient = Some(g); }
                                 ui.end_row();
-                                color_row(ui, "to color", &mut w.gradient_color);
+                                color_row(ui, "to color", &mut w.gradient_color, accent);
                             }
                             if kind == "fps" {
                                 ui.label("number size"); ui.add(egui::DragValue::new(w.value_size.get_or_insert(64.0)).range(10.0..=200.0)); ui.end_row();
@@ -3643,9 +3674,9 @@ if self.sel == Some(i) {
                                     ui.end_row();
                                 }
                             }
-                            color_row(ui, "color", &mut w.color);
+                            color_row(ui, "color", &mut w.color, accent);
                             if matches!(kind.as_str(), "bar" | "ring" | "graph" | "nowplaying") {
-                                color_row(ui, "bg", &mut w.bg);
+                                color_row(ui, "bg", &mut w.bg, accent);
                             }
                             if matches!(kind.as_str(), "bar" | "rect" | "ring") {
                                 ui.label(if kind == "ring" { "corner" } else { "radius" });
@@ -3660,12 +3691,12 @@ if self.sel == Some(i) {
                                 }
                                 ui.end_row();
                                 if w.gradient.unwrap_or(false) {
-                                    color_row(ui, "to color", &mut w.gradient_color);
+                                    color_row(ui, "to color", &mut w.gradient_color, accent);
                                 }
                             }
                             if matches!(kind.as_str(), "ring" | "graph") {
-                                color_row(ui, "value col", &mut w.value_color);
-                                color_row(ui, "label col", &mut w.label_color);
+                                color_row(ui, "value col", &mut w.value_color, accent);
+                                color_row(ui, "label col", &mut w.label_color, accent);
                             }
                             if matches!(kind.as_str(), "ring" | "graph") {
                                 ui.label("value sz");
@@ -3769,8 +3800,38 @@ if self.sel == Some(i) {
                     )
                     .changed()
                 {
-                    // any colour set to "album" follows the current cover art
+                    // recolours saturated accents to the cover hue
                 }
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    match self.np_accent {
+                        Some(a) => {
+                            let (r, _) = ui.allocate_exact_size(
+                                egui::vec2(12.0, 12.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(r, 2.0, a);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "#{:02X}{:02X}{:02X}",
+                                    a.r(),
+                                    a.g(),
+                                    a.b()
+                                ))
+                                .size(10.0)
+                                .family(egui::FontFamily::Monospace)
+                                .color(SUB),
+                            );
+                        }
+                        None => {
+                            ui.label(
+                                egui::RichText::new("play a track with cover art to pick a hue")
+                                    .size(10.0)
+                                    .color(MUTED),
+                            );
+                        }
+                    }
+                });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Theme").size(11.0).color(MUTED));
@@ -3942,11 +4003,17 @@ fn album_accent_rgb(img: &RgbImage) -> egui::Color32 {
 /// Resolve symbolic `album` colours before painting so the preview matches the panel.
 fn tint_widget(w: &W, accent: egui::Color32) -> W {
     let hex = format!("#{:02X}{:02X}{:02X}", accent.r(), accent.g(), accent.b());
+    let (hue, asat, _) = rgb_hue(accent.r(), accent.g(), accent.b());
+    let sat_floor = (asat * 0.9).max(0.4);
     let mut c = w.clone();
-    let fix = |o: &mut Option<String>| {
-        if o.as_deref() == Some("album") {
-            *o = Some(hex.clone());
+    let fix = |o: &mut Option<String>| match o.as_deref() {
+        Some("album") => *o = Some(hex.clone()),
+        Some(v) => {
+            if let Some(nh) = tune_hex_to_hue(v, hue, sat_floor) {
+                *o = Some(nh);
+            }
         }
+        None => {}
     };
     fix(&mut c.color);
     fix(&mut c.bg);
@@ -3954,6 +4021,64 @@ fn tint_widget(w: &W, accent: egui::Color32) -> W {
     fix(&mut c.value_color);
     fix(&mut c.gradient_color);
     c
+}
+
+fn rgb_hue(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let mx = rf.max(gf).max(bf);
+    let mn = rf.min(gf).min(bf);
+    let l = (mx + mn) / 2.0;
+    let d = mx - mn;
+    if d < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) };
+    let h = if mx == rf {
+        ((gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }) / 6.0
+    } else if mx == gf {
+        ((bf - rf) / d + 2.0) / 6.0
+    } else {
+        ((rf - gf) / d + 4.0) / 6.0
+    };
+    (h, s, l)
+}
+
+fn hsl_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    if s <= 0.0 {
+        let v = (l * 255.0).round() as u8;
+        return (v, v, v);
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let f = |mut t: f32| {
+        if t < 0.0 { t += 1.0; }
+        if t > 1.0 { t -= 1.0; }
+        if t < 1.0 / 6.0 { p + (q - p) * 6.0 * t }
+        else if t < 0.5 { q }
+        else if t < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+        else { p }
+    };
+    (
+        (f(h + 1.0 / 3.0) * 255.0).round() as u8,
+        (f(h) * 255.0).round() as u8,
+        (f(h - 1.0 / 3.0) * 255.0).round() as u8,
+    )
+}
+
+fn tune_hex_to_hue(v: &str, hue: f32, sat_floor: f32) -> Option<String> {
+    let t = v.trim().trim_start_matches('#');
+    if t.len() < 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&t[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&t[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&t[4..6], 16).ok()?;
+    let (_, s, l) = rgb_hue(r, g, b);
+    if s < 0.22 || l < 0.08 {
+        return None;
+    }
+    let (nr, ng, nb) = hsl_rgb(hue, s.max(sat_floor).min(1.0), l.clamp(0.10, 0.90));
+    Some(format!("#{nr:02X}{ng:02X}{nb:02X}"))
 }
 
 fn paint_widgets(

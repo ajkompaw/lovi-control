@@ -10,6 +10,10 @@ No vendor software, no Electron, no background bloat: a small Rust daemon speaks
 
 *Designer → Design: canvas with registration ticks, a single Add widget menu, a reorderable layer list and the selected widget's properties.*
 
+![cover-art palette](docs/album.png)
+
+*Cover-art palette: the switch rotates the theme's saturated colours — gradients included — to the current cover's hue, and each colour field has an `album` chip to pin it to the exact art colour.*
+
 ![themes](docs/themes.png)
 
 *Designer → Themes: saved layouts as a full-width grid with live previews; click one to load it, then save or apply.*
@@ -57,6 +61,7 @@ Measured on the same machine, 60-second samples, same method:
 - **Dashboards** — CPU/GPU/RAM/disk/uptime widgets, animated bars and rings, sparklines, clocks, text, images.
 - **Theme designer** — drag/resize/select widgets on a 480×480 canvas, per-part colours, gradients, opacity (hex + alpha), installed system fonts with bold/italic/underline, z-order, named theme save/load with a live thumbnail grid.
 - **Built-in themes** — `paper` (light), `midnight`, `neon`, `minimal`; anything you save joins them.
+- **Cover-art palette** — a *Tint accents from cover art* switch retints the theme's saturated colours (gradients included) to the current cover's hue, with a live swatch; any colour field can also be pinned to the exact art colour with its `album` chip.
 - **Panel tab** — link health, firmware, model and UID, brightness, orientation override, burn-in guard (pixel shift, idle dim, night off), built-in test patterns (colour bars, ramp, gamma steps, grid, solid fields) and a recent link-event log.
 - **Video / image overlays** — play an MKV/MP4 clip behind your widgets, or use a still image, with crop.
 - **Now playing** — title, artist, cover art and progress from the Windows media session (Spotify, YouTube Music, browsers, VLC…), via SMTC.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3
+
+- **The cover-art switch now retints the whole theme, gradients included.** Previously only colours whose value was literally `album` changed, so a normal theme looked identical. Now, with *Tint accents from cover art* on, every saturated colour (including both ends of a gradient) is rotated to the cover's hue while keeping its lightness; near-grey text and near-black surfaces are left alone. `album` still means "exact cover colour".
+- **One-click `album` chips** sit beside every colour field in the inspector, and the switch shows a live swatch + hex of the derived colour (or a hint when no cover art exists yet).
+- **Layer rows now select on click.** The drag wrapper was swallowing the click, so the only way to pick a widget was to hit it on the canvas.
+
 ## 0.5.2
 
 - **Album palette now previews in the Designer.** The canvas and LCD preview resolve `album` colours from the same `np-art.png` cover art the daemon uses, and the theme thumbnails do too, so what you see is what the panel shows.
