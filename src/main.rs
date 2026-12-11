@@ -1895,16 +1895,14 @@ fn draw_loading(p: &Painter, tick: usize, secs: u64, line: &str) -> RgbImage {
     img
 }
 
-fn extract_frames_ui(
-    link: &mut Link,
-    p: &Painter,
+/// Extract every Nth frame into `cache`. Runs off the main thread via `spawn_extract`.
+fn extract_video_frames(
     src: &Path,
     fps: u32,
     crop: Option<&Crop>,
     rotate: u32,
-    ui_rotate: u32,
     cache: &Path,
-    dir: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<PathBuf>> {
     fs::create_dir_all(cache)?;
     for e in fs::read_dir(cache)?.flatten() {
@@ -1916,29 +1914,27 @@ fn extract_frames_ui(
         270 => ",transpose=2",
         _ => "",
     };
+    // Drop frames *before* cropping/scaling: a 30 fps 4K source pays for 20 fps, not 30.
     let vf = match crop {
         Some(c) => format!(
-            "crop={s}:{s}:{x}:{y}{rot},scale={W}:{H},fps={fps}",
+            "fps={fps},crop={s}:{s}:{x}:{y},scale={W}:{H}:flags=fast_bilinear{rot}",
             s = c.size, x = c.x, y = c.y, W = W, H = H, fps = fps
         ),
         None => format!(
-            "scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2{rot},fps={fps}",
+            "fps={fps},scale={W}:{H}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2{rot}",
             W = W, H = H, fps = fps
         ),
     };
     let mut child = ProcCommand::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-noautorotate", "-y", "-i"])
         .arg(src)
-        .args(["-vf", &vf, "-q:v", "4"])
+        .args(["-vf", &vf, "-q:v", "5", "-threads", "0"])
         .arg(cache.join("f_%05d.jpg"))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .context("spawn ffmpeg")?;
-
-    let t0 = Instant::now();
-    let mut tick = 0usize;
     loop {
         match child.try_wait()? {
             Some(st) => {
@@ -1948,23 +1944,85 @@ fn extract_frames_ui(
                 break;
             }
             None => {
-                let img = apply_rotation(draw_loading(p, tick, t0.elapsed().as_secs(), &format!("{fps} fps - square crop")), ui_rotate);
-                if let Ok(j) = encode_capped(&img, 45) {
-                    let _ = link.send_jpeg(&j);
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(anyhow!("cancelled"));
                 }
-                write_status(dir, "extracting", 0.0, None);
-                tick += 1;
-                std::thread::sleep(Duration::from_millis(300));
+                std::thread::sleep(Duration::from_millis(120));
             }
         }
     }
-
     let mut v: Vec<PathBuf> = fs::read_dir(cache)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("jpg"))
         .collect();
     v.sort();
+    if v.is_empty() {
+        return Err(anyhow!("no frames written"));
+    }
     Ok(v)
+}
+
+/// A background extraction. The daemon polls it, so keepalive and input stay live.
+struct ExtractJob {
+    key: (String, Option<Crop>, u32, u32),
+    rx: std::sync::mpsc::Receiver<Result<Vec<PathBuf>>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for ExtractJob {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn spawn_extract(
+    src: String,
+    fps: u32,
+    crop: Option<Crop>,
+    rotate: u32,
+    cache: PathBuf,
+) -> ExtractJob {
+    let key = (src.clone(), crop.clone(), fps, rotate);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let c2 = cancel.clone();
+    std::thread::spawn(move || {
+        let res = extract_video_frames(Path::new(&src), fps, crop.as_ref(), rotate, &cache, &c2);
+        let _ = tx.send(res);
+    });
+    ExtractJob { key, rx, cancel }
+}
+
+fn frame_key(path: &str, crop: &Option<Crop>, fps: u32, rotate: u32) -> String {
+    match crop {
+        Some(c) => format!("{path}|{}:{}:{}|{fps}|{rotate}", c.x, c.y, c.size),
+        None => format!("{path}||{fps}|{rotate}"),
+    }
+}
+
+/// Reuse a completed frame cache across restarts when the source and settings match.
+fn load_cached_frames(meta: &Path, cache: &Path, key: &str) -> Option<Vec<PathBuf>> {
+    if fs::read_to_string(meta).ok()?.trim() != key {
+        return None;
+    }
+    let mut v: Vec<PathBuf> = fs::read_dir(cache)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("jpg"))
+        .collect();
+    v.sort();
+    if v.is_empty() {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+fn save_frame_key(meta: &Path, key: &str) {
+    let _ = fs::write(meta, key);
 }
 
 fn push_hist(hist: &mut Hist, st: &Stats) {
@@ -2418,6 +2476,10 @@ fn main() -> Result<()> {
             let mut stats_last = Instant::now() - Duration::from_secs(5);
             let mut ocache: Option<(String, Option<Crop>, u32, Vec<PathBuf>)> = None;
             let mut ocache_img: Option<(String, Option<Crop>, RgbImage)> = None;
+            let mut vjob: Option<ExtractJob> = None;
+            let mut vwant: Option<((String, Option<Crop>, u32, u32), Instant)> = None;
+            let mut ojob: Option<ExtractJob> = None;
+            let mut owant: Option<((String, Option<Crop>, u32, u32), Instant)> = None;
             log_line("daemon ready");
 
             loop {
@@ -2495,7 +2557,7 @@ fn main() -> Result<()> {
                                     }
                                 }
                                 if attempt < 2 {
-                                    std::thread::sleep(Duration::from_millis(150));
+                                    std::thread::sleep(Duration::from_millis(250));
                                 }
                             }
                             let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
@@ -2563,16 +2625,79 @@ fn main() -> Result<()> {
                         let is_video = cmd.video.unwrap_or(false);
                         if is_video {
                             let fps = cmd.fps.unwrap_or(20).clamp(1, 60);
-                            let key = (path.clone(), cmd.crop.clone(), fps);
-                            let fresh = ocache.as_ref().map(|c| (&c.0, &c.1, c.2)) != Some((&key.0, &key.1, key.2));
-                            if fresh {
+                            let key3 = (path.clone(), cmd.crop.clone(), fps);
+                            let key4 = (path.clone(), cmd.crop.clone(), fps, 0u32);
+                            if ocache.as_ref().map(|c| (&c.0, &c.1, c.2)) != Some((&key3.0, &key3.1, key3.2)) {
+                                ocache = None;
+                                let meta = dir.join("frames-overlay.key");
                                 let cache_dir = dir.join("frames-overlay");
-                                match extract_frames_ui(&mut l, &p, Path::new(&path), fps, cmd.crop.as_ref(), 0, rotate, &cache_dir, &dir) {
-                                    Ok(frames) if !frames.is_empty() => {
-                                        log_line(&format!("overlay video: {} frames @ {fps}", frames.len()));
-                                        ocache = Some((path.clone(), cmd.crop.clone(), fps, frames));
+                                let k = frame_key(&path, &cmd.crop, fps, 0);
+                                if let Some(v) = load_cached_frames(&meta, &cache_dir, &k) {
+                                    log_line(&format!("overlay video: reused {} frames", v.len()));
+                                    ocache = Some((path.clone(), cmd.crop.clone(), fps, v));
+                                }
+                            }
+                            if ocache.is_none() {
+                                if owant.as_ref().map(|(k, _)| k != &key4).unwrap_or(true) {
+                                    owant = Some((key4.clone(), Instant::now()));
+                                }
+                                let mut done: Option<Result<Vec<PathBuf>>> = None;
+                                if let Some(j) = ojob.take() {
+                                    if j.key != key4 {
+                                        log_line("overlay extract: cancelled stale job");
+                                    } else {
+                                        match j.rx.try_recv() {
+                                            Ok(res) => done = Some(res),
+                                            Err(std::sync::mpsc::TryRecvError::Empty) => ojob = Some(j),
+                                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                                        }
                                     }
-                                    _ => ocache = None,
+                                }
+                                if let Some(res) = done {
+                                    match res {
+                                        Ok(frames) if !frames.is_empty() => {
+                                            log_line(&format!("overlay video: {} frames @ {fps}", frames.len()));
+                                            save_frame_key(&dir.join("frames-overlay.key"), &frame_key(&path, &cmd.crop, fps, 0));
+                                            ocache = Some((path.clone(), cmd.crop.clone(), fps, frames));
+                                        }
+                                        _ => log_line("overlay video: extract failed"),
+                                    }
+                                } else {
+                                    let stable = owant
+                                        .as_ref()
+                                        .map(|(_, t)| t.elapsed() >= Duration::from_millis(700))
+                                        .unwrap_or(false);
+                                    if ojob.is_none() && stable {
+                                        ojob = Some(spawn_extract(
+                                            path.clone(),
+                                            fps,
+                                            cmd.crop.clone(),
+                                            0,
+                                            dir.join("frames-overlay"),
+                                        ));
+                                        log_line(&format!("overlay extract started @ {fps}"));
+                                    }
+                                    let t0 = owant.as_ref().map(|(_, t)| *t).unwrap_or_else(Instant::now);
+                                    let tick = (t0.elapsed().as_millis() / 300) as usize;
+                                    let img = apply_rotation(
+                                        draw_loading(&p, tick, t0.elapsed().as_secs(), &format!("{fps} fps - preparing")),
+                                        rotate,
+                                    );
+                                    if let Ok(j) = encode_capped(&img, 45) {
+                                        let _ = l.send_jpeg(&j);
+                                    }
+                                    write_status(&dir, "extracting", 0.0, None);
+                                    if last_ka.elapsed() > Duration::from_millis(1500) {
+                                        l.keepalive();
+                                        last_ka = Instant::now();
+                                    }
+                                    if poll_command(&cmd_path, &mut stamp, &mut cmd) {
+                                        link = Some(l);
+                                        continue;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(250));
+                                    link = Some(l);
+                                    continue;
                                 }
                             }
                             if let Some((_, _, _, frames)) = &ocache {
@@ -2608,6 +2733,8 @@ fn main() -> Result<()> {
                                     let now = Instant::now();
                                     if next > now { std::thread::sleep(next - now); } else { next = now; }
                                     if sent % 10 == 0 {
+                                        let secs = t0.elapsed().as_secs_f64().max(0.001);
+                                        write_status(&dir, "overlay", sent as f64 / secs, None);
                                         refresh_panel_cfg(&dir, &mut pcfg, &mut pcfg_stamp, &mut rotate);
                                         np.poll_if_due(&dir);
                                         poll_lyrics(&dir, &np, &mut ly, &mut ly_key, &lyrx, &lytx);
@@ -2795,22 +2922,79 @@ fn main() -> Result<()> {
                             vid_rot = rotate;
                             vid_cache = None;
                         }
-                        let key = (path.clone(), cmd.crop.clone(), fps);
-                        let fresh = vid_cache
-                            .as_ref()
-                            .map(|c| (&c.0, &c.1, c.2))
-                            != Some((&key.0, &key.1, key.2));
-                        if fresh {
+                        let key3 = (path.clone(), cmd.crop.clone(), fps);
+                        let key4 = (path.clone(), cmd.crop.clone(), fps, rotate);
+                        if vid_cache.as_ref().map(|c| (&c.0, &c.1, c.2)) != Some((&key3.0, &key3.1, key3.2)) {
+                            vid_cache = None;
+                            let meta = dir.join("frames-video.key");
                             let cache = dir.join("frames-video");
-                            match extract_frames_ui(&mut l, &p, Path::new(&path), fps, cmd.crop.as_ref(), rotate, rotate, &cache, &dir) {
-                                Ok(frames) if !frames.is_empty() => {
-                                    log_line(&format!("video: {} frames @ {fps}", frames.len()));
-                                    vid_cache = Some((path.clone(), cmd.crop.clone(), fps, frames));
+                            let k = frame_key(&path, &cmd.crop, fps, rotate);
+                            if let Some(v) = load_cached_frames(&meta, &cache, &k) {
+                                log_line(&format!("video: reused {} frames", v.len()));
+                                vid_cache = Some((path.clone(), cmd.crop.clone(), fps, v));
+                            }
+                        }
+                        if vid_cache.is_none() {
+                            if vwant.as_ref().map(|(k, _)| k != &key4).unwrap_or(true) {
+                                vwant = Some((key4.clone(), Instant::now()));
+                            }
+                            let mut done: Option<Result<Vec<PathBuf>>> = None;
+                            if let Some(j) = vjob.take() {
+                                if j.key != key4 {
+                                    log_line("video extract: cancelled stale job");
+                                } else {
+                                    match j.rx.try_recv() {
+                                        Ok(res) => done = Some(res),
+                                        Err(std::sync::mpsc::TryRecvError::Empty) => vjob = Some(j),
+                                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                                    }
                                 }
-                                _ => {
-                                    log_line("video extract failed");
-                                    vid_cache = None;
+                            }
+                            if let Some(res) = done {
+                                match res {
+                                    Ok(frames) if !frames.is_empty() => {
+                                        log_line(&format!("video: {} frames @ {fps}", frames.len()));
+                                        save_frame_key(&dir.join("frames-video.key"), &frame_key(&path, &cmd.crop, fps, rotate));
+                                        vid_cache = Some((path.clone(), cmd.crop.clone(), fps, frames));
+                                    }
+                                    _ => log_line("video extract failed"),
                                 }
+                            } else {
+                                let stable = vwant
+                                    .as_ref()
+                                    .map(|(_, t)| t.elapsed() >= Duration::from_millis(700))
+                                    .unwrap_or(false);
+                                if vjob.is_none() && stable {
+                                    vjob = Some(spawn_extract(
+                                        path.clone(),
+                                        fps,
+                                        cmd.crop.clone(),
+                                        rotate,
+                                        dir.join("frames-video"),
+                                    ));
+                                    log_line(&format!("video extract started @ {fps}"));
+                                }
+                                let t0 = vwant.as_ref().map(|(_, t)| *t).unwrap_or_else(Instant::now);
+                                let tick = (t0.elapsed().as_millis() / 300) as usize;
+                                let img = apply_rotation(
+                                    draw_loading(&p, tick, t0.elapsed().as_secs(), &format!("{fps} fps - preparing")),
+                                    rotate,
+                                );
+                                if let Ok(j) = encode_capped(&img, 45) {
+                                    let _ = l.send_jpeg(&j);
+                                }
+                                write_status(&dir, "extracting", 0.0, None);
+                                if last_ka.elapsed() > Duration::from_millis(1500) {
+                                    l.keepalive();
+                                    last_ka = Instant::now();
+                                }
+                                if poll_command(&cmd_path, &mut stamp, &mut cmd) {
+                                    link = Some(l);
+                                    continue;
+                                }
+                                std::thread::sleep(Duration::from_millis(250));
+                                link = Some(l);
+                                continue;
                             }
                         }
                         if let Some((_, _, _, frames)) = &vid_cache {
@@ -2849,6 +3033,8 @@ fn main() -> Result<()> {
                                 let now = Instant::now();
                                 if next > now { std::thread::sleep(next - now); } else { next = now; }
                                 if sent % 10 == 0 {
+                                    let secs = t_start.elapsed().as_secs_f64().max(0.001);
+                                    write_status(&dir, "video", sent as f64 / secs, None);
                                     refresh_panel_cfg(&dir, &mut pcfg, &mut pcfg_stamp, &mut rotate);
                                     if last_ka.elapsed() > Duration::from_millis(1500) {
                                         l.keepalive();

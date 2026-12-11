@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.4
+
+- **Video extraction no longer freezes the daemon or the panel.** Frames are now produced on a worker thread behind a 0.7 s debounce, so the main loop keeps rendering the "preparing" animation and sending keepalive. Changing the crop/path cancels the old ffmpeg instead of waiting for it; switching to the dashboard during extraction now takes ~0.3 s (was ~2 s and a USB reconnect storm).
+- **Frame caches survive restarts.** Each mode writes a `frames-*.key` sidecar with path/crop/fps/rotation; on start the daemon reuses a matching cache (your Ellen overlay was 445 frames, this 4K clip 2420) instead of re-extracting.
+- **Extraction is ~2–3× faster:** frames are dropped *before* crop/scale (`fps` first), bilinear scaling, `-q:v 5`.
+- **Live status during playback.** `status.json` now updates every 10 frames instead of only after a full pass, so the Panel tab and GUI show `video`/`overlay` + real fps from the first half-second.
+- **Preview starts immediately.** The Media tab no longer waits for the proxy transcode before showing the video; the first frame appears at once and the live preview attaches when the proxy is ready. Proxies are written to a temp file then renamed, and both preview + proxy honour `-noautorotate` like the panel.
+
 ## 0.5.3
 
 - **The cover-art switch now retints the whole theme, gradients included.** Previously only colours whose value was literally `album` changed, so a normal theme looked identical. Now, with *Tint accents from cover art* on, every saturated colour (including both ends of a gradient) is rotated to the cover's hue while keeping its lightness; near-grey text and near-black surfaces are left alone. `album` still means "exact cover colour".

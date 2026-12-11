@@ -184,9 +184,11 @@ fn ensure_proxy(src: &Path) -> Option<PathBuf> {
     if out.exists() {
         return Some(out);
     }
+    let tmp = dir.join(format!("{:016x}.part.mp4", h.finish()));
+    let _ = std::fs::remove_file(&tmp);
     glog(&format!("building proxy for {}", src.display()));
     let status = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .args(["-hide_banner", "-loglevel", "error", "-noautorotate", "-y", "-i"])
         .arg(src)
         .args([
             "-vf",
@@ -199,14 +201,15 @@ fn ensure_proxy(src: &Path) -> Option<PathBuf> {
             "23",
             "-an",
         ])
-        .arg(&out)
+        .arg(&tmp)
         .creation_flags(CREATE_NO_WINDOW)
         .status()
         .ok()?;
     if !status.success() {
-        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&tmp);
         return None;
     }
+    std::fs::rename(&tmp, &out).ok()?;
     Some(out)
 }
 
@@ -310,6 +313,7 @@ struct App {
     frame_tex: Vec<egui::TextureHandle>,
     anim_t0: Instant,
     player: Option<Player>,
+    proxy_rx: Option<Receiver<PathBuf>>,
     live_tex: Option<egui::TextureHandle>,
     tab: usize,
     designer: Designer,
@@ -355,6 +359,7 @@ impl Default for App {
             frame_tex: Vec::new(),
             anim_t0: Instant::now(),
             player: None,
+            proxy_rx: None,
             live_tex: None,
             tab: 0,
             designer: Designer::new(),
@@ -380,6 +385,8 @@ impl App {
         self.live_tex = None;
         let (tx, rx) = channel();
         self.rx = Some(rx);
+        let (ptx, prx) = channel();
+        self.proxy_rx = Some(prx);
         self.loading_preview = true;
         self.src = None;
         self.tex = None;
@@ -416,7 +423,7 @@ impl App {
                 let tmp = app_dir().join("preview.png");
                 let _ = std::fs::remove_file(&tmp);
                 let ok = Command::new("ffmpeg")
-                    .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+                    .args(["-hide_banner", "-loglevel", "error", "-noautorotate", "-y", "-i"])
                     .arg(&path)
                     .args(["-frames:v", "1", "-vf", "scale=640:-2"])
                     .arg(&tmp)
@@ -430,8 +437,10 @@ impl App {
                         let im = img.to_rgb8();
                         let (pw, ph) = (im.width(), im.height());
                         glog(&format!("still {pw}x{ph}"));
-                        let proxy = ensure_proxy(&path);
-                        let _ = tx.send(Loaded::Ok(im, sw.max(pw), sh.max(ph), path, true, Vec::new(), proxy));
+                        let _ = tx.send(Loaded::Ok(im, sw.max(pw), sh.max(ph), path.clone(), true, Vec::new(), None));
+                        if let Some(px) = ensure_proxy(&path) {
+                            let _ = ptx.send(px);
+                        }
                         return;
                     }
                 }
@@ -456,6 +465,27 @@ impl App {
     }
 
     fn poll_load(&mut self, ctx: &egui::Context) {
+        if let Some(prx) = self.proxy_rx.take() {
+            match prx.try_recv() {
+                Ok(px) => {
+                    if self.is_video {
+                        let hh = if self.src_w > 0 {
+                            (((PV_W * self.src_h) / self.src_w) / 2) * 2
+                        } else {
+                            180
+                        };
+                        self.player = start_player(&px, hh.max(2));
+                        glog(if self.player.is_some() {
+                            "live preview (proxy) started"
+                        } else {
+                            "live preview failed"
+                        });
+                    }
+                }
+                Err(TryRecvError::Empty) => self.proxy_rx = Some(prx),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
         let Some(rx) = &self.rx else { return };
         match rx.try_recv() {
             Ok(Loaded::Ok(img, sw, sh, path, video, frames, proxy)) => {
