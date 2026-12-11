@@ -1826,6 +1826,17 @@ fn encode_capped(img: &RgbImage, max_kb: usize) -> Result<Vec<u8>> {
     }
 }
 
+/// The panel silently ignores JPEGs without a JFIF APP0 header (ffmpeg's mjpeg
+/// output has none) and very large frames; such frames must be re-encoded first.
+fn panel_jpeg_ok(bytes: &[u8]) -> bool {
+    bytes.len() > 4
+        && bytes[0] == 0xFF
+        && bytes[1] == 0xD8
+        && bytes[2] == 0xFF
+        && bytes[3] == 0xE0
+        && bytes.len() <= 48 * 1024
+}
+
 /* ------------------------------- video --------------------------------- */
 
 fn extract_frames(src: &Path, fps: u32, crop: Option<&Crop>, cache: &Path) -> Result<Vec<PathBuf>> {
@@ -3027,12 +3038,17 @@ fn main() -> Result<()> {
                                                 panel::shift_image(d.to_rgb8(), sdx, sdy, BG)
                                             };
                                             panel::apply_brightness(&mut im, bright);
-                                            encode_capped(&im, 70).unwrap_or_else(|_| bytes.clone())
+                                            encode_capped(&im, 60).unwrap_or_else(|_| bytes.clone())
                                         }
                                         Err(_) => bytes.clone(),
                                     }
-                                } else {
+                                } else if panel_jpeg_ok(&bytes) {
                                     bytes.clone()
+                                } else {
+                                    match image::load_from_memory(&bytes) {
+                                        Ok(d) => encode_capped(&d.to_rgb8(), 60).unwrap_or_else(|_| bytes.clone()),
+                                        Err(_) => bytes.clone(),
+                                    }
                                 };
                                 if let Err(e) = l.send_jpeg(&payload) {
                                     log_line(&format!("video send error: {e}"));

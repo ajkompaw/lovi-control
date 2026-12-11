@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.7
+
+- **Fullscreen `video` mode now re-encodes frames for the panel.** Overlay mode always re-encoded its composite (and worked), while plain video mode forwarded ffmpeg's raw JPEGs. ffmpeg's mjpeg output has no JFIF/APP0 header — this panel decodes our encoder's JPEGs but silently ignores those, so it stayed on the last frame it could show (the loading screen). Frames without APP0 (or over 48 KB) are now run through the same `encode_capped` encoder used by overlays and dashboards, capped at 60 KB.
+- Brightness/shift/night paths also use the same 60 KB cap.
+
 ## 0.5.6
 
 - **Choosing a video no longer freezes the app.** While the native file dialog was open, the live-preview ffmpeg kept decoding into an unbounded channel that the UI couldn't drain (the dialog blocks the event loop), so memory grew ~10 MB/s — 3 GB and climbing after a few minutes. The preview queue is now bounded to two frames (back-pressure stops ffmpeg instead of buffering), and the player is stopped before the dialog opens.
