@@ -166,6 +166,7 @@ impl Drop for Player {
     }
 }
 
+#[allow(dead_code)]
 fn ensure_proxy(src: &Path) -> Option<PathBuf> {
     use std::hash::{Hash, Hasher};
     let meta = std::fs::metadata(src).ok()?;
@@ -233,7 +234,7 @@ fn start_player(path: &Path, h: u32) -> Option<Player> {
         .spawn()
         .ok()?;
     let mut out = child.stdout.take()?;
-    let (tx, rx) = channel();
+    let (tx, rx) = std::sync::mpsc::sync_channel(2);
     std::thread::spawn(move || {
         use std::io::Read;
         let size = (PV_W * h * 3) as usize;
@@ -313,7 +314,6 @@ struct App {
     frame_tex: Vec<egui::TextureHandle>,
     anim_t0: Instant,
     player: Option<Player>,
-    proxy_rx: Option<Receiver<PathBuf>>,
     live_tex: Option<egui::TextureHandle>,
     tab: usize,
     designer: Designer,
@@ -359,7 +359,6 @@ impl Default for App {
             frame_tex: Vec::new(),
             anim_t0: Instant::now(),
             player: None,
-            proxy_rx: None,
             live_tex: None,
             tab: 0,
             designer: Designer::new(),
@@ -385,8 +384,6 @@ impl App {
         self.live_tex = None;
         let (tx, rx) = channel();
         self.rx = Some(rx);
-        let (ptx, prx) = channel();
-        self.proxy_rx = Some(prx);
         self.loading_preview = true;
         self.src = None;
         self.tex = None;
@@ -438,9 +435,6 @@ impl App {
                         let (pw, ph) = (im.width(), im.height());
                         glog(&format!("still {pw}x{ph}"));
                         let _ = tx.send(Loaded::Ok(im, sw.max(pw), sh.max(ph), path.clone(), true, Vec::new(), None));
-                        if let Some(px) = ensure_proxy(&path) {
-                            let _ = ptx.send(px);
-                        }
                         return;
                     }
                 }
@@ -465,30 +459,9 @@ impl App {
     }
 
     fn poll_load(&mut self, ctx: &egui::Context) {
-        if let Some(prx) = self.proxy_rx.take() {
-            match prx.try_recv() {
-                Ok(px) => {
-                    if self.is_video {
-                        let hh = if self.src_w > 0 {
-                            (((PV_W * self.src_h) / self.src_w) / 2) * 2
-                        } else {
-                            180
-                        };
-                        self.player = start_player(&px, hh.max(2));
-                        glog(if self.player.is_some() {
-                            "live preview (proxy) started"
-                        } else {
-                            "live preview failed"
-                        });
-                    }
-                }
-                Err(TryRecvError::Empty) => self.proxy_rx = Some(prx),
-                Err(TryRecvError::Disconnected) => {}
-            }
-        }
         let Some(rx) = &self.rx else { return };
         match rx.try_recv() {
-            Ok(Loaded::Ok(img, sw, sh, path, video, frames, proxy)) => {
+            Ok(Loaded::Ok(img, sw, sh, path, video, frames, _proxy)) => {
                 glog(&format!("poll_load Ok {}x{} src={}x{} frames={}", img.width(), img.height(), sw, sh, frames.len()));
                 let (w, h) = (img.width() as f32, img.height() as f32);
                 self.crop_size = w.min(h);
@@ -505,10 +478,10 @@ impl App {
                 self.loading_preview = false;
                 self.rx = None;
                 if video {
-                    if let Some(px) = proxy {
+                    if let Some(p) = self.path.clone() {
                         let hh = if sw > 0 { (((PV_W * sh) / sw) / 2) * 2 } else { 180 };
-                        self.player = start_player(&px, hh.max(2));
-                        glog(if self.player.is_some() { "live preview (proxy) started" } else { "live preview failed" });
+                        self.player = start_player(&p, hh.max(2));
+                        glog(if self.player.is_some() { "live preview started" } else { "live preview failed" });
                     }
                 }
                 if let Some((cx, cy, cs)) = self.pending_crop.take() {
@@ -1454,6 +1427,8 @@ impl eframe::App for App {
                         ui.horizontal(|ui| {
                             if primary_button(ui, "Choose photo").clicked() {
                                 glog("photo button clicked");
+                                self.player = None;
+                                self.live_tex = None;
                                 if let Some(p) = rfd::FileDialog::new()
                                     .add_filter("Images", &["jpg", "jpeg", "png", "webp", "bmp"])
                                     .pick_file()
@@ -1467,6 +1442,8 @@ impl eframe::App for App {
                             ui.add_space(4.0);
                             if ghost_button(ui, "Choose video").clicked() {
                                 glog("video button clicked");
+                                self.player = None;
+                                self.live_tex = None;
                                 if let Some(p) = rfd::FileDialog::new()
                                     .add_filter("Videos", &["mp4", "mkv", "mov", "webm", "avi"])
                                     .pick_file()

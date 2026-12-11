@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.6
+
+- **Choosing a video no longer freezes the app.** While the native file dialog was open, the live-preview ffmpeg kept decoding into an unbounded channel that the UI couldn't drain (the dialog blocks the event loop), so memory grew ~10 MB/s — 3 GB and climbing after a few minutes. The preview queue is now bounded to two frames (back-pressure stops ffmpeg instead of buffering), and the player is stopped before the dialog opens.
+- **No eager proxy transcode.** The Media preview now streams from the source with the same 640 px / 15 fps filter instead of first transcoding the whole clip to `proxies/`. This removes the long background ffmpeg job that ran alongside panel extraction, plus the proxy cache files.
+- **New video still reaches the panel** through the 0.5.4/0.5.5 path: async cancellable extraction, cached frames, recovery from a failed loading write, and a frame counter on the loading screen.
+
 ## 0.5.5
 
 - **Recover from a desynced link during extraction.** Loading frames were sent with errors ignored; if one write failed, the panel could stay on the loading image while the daemon kept "sending" into a dead stream. A failed loading write now drops and reconnects the link instead of continuing.
