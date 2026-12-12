@@ -2800,7 +2800,15 @@ fn main() -> Result<()> {
                                 let mut next = Instant::now();
                                 let t0 = Instant::now();
                                 let mut sent = 0u64;
+                                let mut composed: Option<Vec<u8>> = None;
+                                let mut idx = 0u64;
                                 'ov: for f in frames {
+                                    idx += 1;
+                                    // Compose widgets every other frame and reuse the previous
+                                    // JPEG in between: halves CPU, widget values update at fps/2.
+                                    let data = if idx % 2 == 0 && composed.is_some() {
+                                        composed.clone().unwrap()
+                                    } else {
                                     let Ok(bytes) = fs::read(f) else { continue };
                                     let Ok(dynimg) = image::load_from_memory(&bytes) else { continue };
                                     let mut frame = dynimg.to_rgb8();
@@ -2833,7 +2841,10 @@ fn main() -> Result<()> {
                                         panel::shift_image(apply_rotation(frame, rotate), dx, dy, BG)
                                     };
                                     panel::apply_brightness(&mut comp, panel::effective_brightness(&pcfg));
-                                    let data = encode_capped(&comp, 70)?;
+                                    let d = encode_capped(&comp, 70)?;
+                                    composed = Some(d.clone());
+                                    d
+                                    };
                                     if let Err(e) = l.send_jpeg(&data) {
                                         log_line(&format!("overlay send error: {e}"));
                                         panel::append_event(&dir, "error", &e.to_string());

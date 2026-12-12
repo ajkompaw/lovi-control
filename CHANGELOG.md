@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.13
+
+- **Overlay composes widgets every other frame.** On the in-between send the daemon reuses the previous JPEG instead of decoding, compositing, rotating and encoding again. The panel still receives frames at the configured rate (20 fps); visible content and widget values update at 10 fps. Measured on the 7-widget custom theme over a 445-frame clip: **1.79% → 0.53%** of a 12-thread machine.
+- README "Why": the vendor comparison stays, but the Lovi column now reflects measured figures — dashboard 0.14%, 20 fps overlay 0.53%, RAM ~40 / ~53 MB — instead of the old dashboard-only numbers. Vendor figures unchanged.
+
 ## 0.5.12
 
 - **Album tint is cached in hot loops.** Overlay and dashboard rendering recomputed the theme clone + HSL rotation for every frame whenever `palette: album` was active. It now recomputes only when the accent changes (per outer pass / track), cutting allocation churn.

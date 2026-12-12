@@ -46,15 +46,17 @@ No vendor software, no Electron, no background bloat: a small Rust daemon speaks
 
 ## Why
 
-The vendor app that ships with these panels is a ~1 GB Electron bundle that idles at roughly **1/3 of a CPU core and ~850 MB of RAM**. This replacement renders the same 480×480 JPEG dashboard from **~40 MB and under 1 % of one core**, and adds features the vendor app never had (theme designer, live media artwork, weather, FPS overlay).
+The vendor app that ships with these panels is a ~1 GB Electron bundle that idles at roughly **1/3 of a CPU core and ~850 MB of RAM**. This replacement renders the same 480x480 JPEG dashboard from **~40 MB**, and adds features the vendor app never had (theme designer, live media artwork, weather, FPS overlay).
 
-Measured on the same machine, 60-second samples, same method:
+Measured on the same machine:
 
-| | Vendor app | Lovi Control (dashboard) |
-|---|---:|---:|
-| CPU | 2.50 % of 12 threads | **0.067 %** |
-| RAM | 855 MB | **39 MB** |
-| Processes | 5 | **1** |
+| | Vendor app | Lovi Control (dashboard) | Lovi Control (video overlay) |
+|---|---:|---:|---:|
+| CPU | 2.50 % of 12 threads | **0.14 %** | **0.53 %** |
+| RAM | 855 MB | **~40 MB** | **~53 MB** |
+| Processes | 5 | **1** | **1** |
+
+The overlay column is a 20 fps clip behind widgets, with widgets composed at 10 fps. Without video, the dashboard figures apply. The daemon keeps frames on disk, so memory does not grow with clip length.
 
 ## Features
 
