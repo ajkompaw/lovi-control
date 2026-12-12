@@ -4,45 +4,55 @@ A native Windows driver, dashboard and theme designer for the **LOVINGCOOL / TXW
 
 No vendor software, no Electron, no background bloat: a small Rust daemon speaks the panel's serial protocol directly, and a second binary gives you a live designer.
 
-![dashboard preview](docs/preview.png)
+<p align="center">
+  <img src="docs/preview.png" width="440" alt="480x480 dashboard rendered by the daemon">
+</p>
 
-![theme designer](docs/designer.png)
+<p align="center">
+  <img src="docs/designer.png" width="860" alt="Designer tab with canvas, layer list and properties"><br>
+  <em>Designer → Design: canvas with registration ticks, a single Add widget menu, a reorderable layer list and the selected widget's properties.</em>
+</p>
 
-*Designer → Design: canvas with registration ticks, a single Add widget menu, a reorderable layer list and the selected widget's properties.*
+<p align="center">
+  <img src="docs/album.png" width="860" alt="Cover-art palette with album chips and swatch"><br>
+  <em>Cover-art palette: the switch rotates the theme's saturated colours — gradients included — to the current cover's hue, and each colour field has an <code>album</code> chip to pin it to the exact art colour.</em>
+</p>
 
-![cover-art palette](docs/album.png)
+<p align="center">
+  <img src="docs/themes.png" width="860" alt="Theme grid with live previews"><br>
+  <em>Designer → Themes: saved layouts as a full-width grid with live previews; click one to load it, then save or apply.</em>
+</p>
 
-*Cover-art palette: the switch rotates the theme's saturated colours — gradients included — to the current cover's hue, and each colour field has an `album` chip to pin it to the exact art colour.*
+<p align="center">
+  <img src="docs/media.png" width="860" alt="Media tab, empty state"><br>
+  <em>Media: source, crop and output grouped into one quiet column; the canvas is the only saturated thing on screen.</em>
+</p>
 
-![themes](docs/themes.png)
+<p align="center">
+  <img src="docs/lcd.png" width="860" alt="LCD tab showing the dashboard preview"><br>
+  <em>LCD: pick what the panel shows — dashboard theme, photo or video.</em>
+</p>
 
-*Designer → Themes: saved layouts as a full-width grid with live previews; click one to load it, then save or apply.*
+<p align="center">
+  <img src="docs/photo.png" width="860" alt="Photo mode with widgets over a still image"><br>
+  <em>Photo mode: any JPG/PNG goes behind the widgets. The bottom band is a translucent rect plus clock, date and two bars — nothing baked into the image.</em><br>
+  <em>Demo art: Ellen Joe, Zenless Zone Zero (third-party wallpaper, used only to illustrate photo mode).</em>
+</p>
 
-![media](docs/media.png)
+<p align="center">
+  <img src="docs/paper.png" width="860" alt="Paper theme in the LCD preview"><br>
+  <em><code>paper</code>, the built-in light theme: paper-white ground, hairline rules, mono figures and a single accent bar.</em>
+</p>
 
-*Media: source, crop and output grouped into one quiet column; the canvas is the only saturated thing on screen.*
+<p align="center">
+  <img src="docs/panel.png" width="860" alt="Panel tab with link health, display and burn-in"><br>
+  <em>Panel: link health and firmware, brightness and orientation, burn-in guard, built-in test patterns and a link event log.</em>
+</p>
 
-![panel output](docs/lcd.png)
-
-*LCD: pick what the panel shows — dashboard theme, photo or video.*
-
-![photo mode](docs/photo.png)
-
-*Photo mode: any JPG/PNG goes behind the widgets. The bottom band is a translucent rect plus clock, date and two bars — nothing baked into the image.*
-
-*Demo art: Ellen Joe, Zenless Zone Zero (third-party wallpaper, used only to illustrate photo mode).*
-
-![paper theme](docs/paper.png)
-
-*`paper`, the built-in light theme: paper-white ground, hairline rules, mono figures and a single accent bar.*
-
-![panel tab](docs/panel.png)
-
-*Panel: link health and firmware, brightness and orientation, burn-in guard, built-in test patterns and a link event log.*
-
-![new widgets](docs/widgets.png)
-
-*Per-core matrix, network throughput with ping, GPU power and VRAM — all fed by the same one-second sensor loop.*
+<p align="center">
+  <img src="docs/widgets.png" width="440" alt="Per-core, network and GPU widgets"><br>
+  <em>Per-core matrix, network throughput with ping, GPU power and VRAM — all fed by the same one-second sensor loop.</em>
+</p>
 
 ## Why
 
