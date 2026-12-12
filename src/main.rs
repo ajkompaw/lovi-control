@@ -2569,6 +2569,11 @@ fn main() -> Result<()> {
                         theme_path = resolve_theme(Some(t));
                         if let Ok(c) = load_config(&theme_path) { cfg = c; }
                         theme_stamp_now = theme_stamp(&theme_path);
+                        log_line(&format!(
+                            "theme: {} ({} widgets)",
+                            theme_path.file_stem().and_then(|s| s.to_str()).unwrap_or("?"),
+                            cfg.widgets.len()
+                        ));
                     }
                 }
 
@@ -2802,11 +2807,12 @@ fn main() -> Result<()> {
                                 let mut sent = 0u64;
                                 let mut composed: Option<Vec<u8>> = None;
                                 let mut idx = 0u64;
+                                // Compose at most 10 times per second; resend the previous JPEG
+                                // for the frames in between.
+                                let compose_step = (((fps + 9) / 10).max(1)) as u64;
                                 'ov: for f in frames {
                                     idx += 1;
-                                    // Compose widgets every other frame and reuse the previous
-                                    // JPEG in between: halves CPU, widget values update at fps/2.
-                                    let data = if idx % 2 == 0 && composed.is_some() {
+                                    let data = if (idx - 1) % compose_step != 0 && composed.is_some() {
                                         composed.clone().unwrap()
                                     } else {
                                     let Ok(bytes) = fs::read(f) else { continue };
@@ -3266,10 +3272,10 @@ fn main() -> Result<()> {
                             keep = false;
                         }
                         if last_status.elapsed() > Duration::from_secs(2) {
-                            write_status(&dir, "dashboard", if animated { 20.0 } else { 2.0 }, None);
+                            write_status(&dir, "dashboard", if animated { 10.0 } else { 1.0 }, None);
                             last_status = Instant::now();
                         }
-                        std::thread::sleep(Duration::from_millis(if animated { 45 } else { 500 }));
+                        std::thread::sleep(Duration::from_millis(if animated { 100 } else { 1000 }));
                     }
                 }
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.14
+
+- **Animated dashboards are capped at 10 fps, static ones at 1 fps.** Previously any spectrum widget forced the whole dashboard to render at ~22 fps even though only the bars change that often. Measured with the 7-widget spectrum theme: **1.48% → 0.40%** of a 12-thread machine. A static dashboard (18 widgets, 1 fps) is **0.10%**.
+- **Overlay composition is capped at 10 per second regardless of video rate.** At 20 fps every second frame is composed; at 30 fps every third. The panel still receives the configured frame rate, reusing the previous JPEG in between.
+- The daemon logs the active theme and widget count on theme switches (`theme: custom (7 widgets)`).
+- RAM is unchanged (~40 MB); this changes how often pixels are drawn, not what is kept in memory (video frames stay on disk).
+
 ## 0.5.13
 
 - **Overlay composes widgets every other frame.** On the in-between send the daemon reuses the previous JPEG instead of decoding, compositing, rotating and encoding again. The panel still receives frames at the configured rate (20 fps); visible content and widget values update at 10 fps. Measured on the 7-widget custom theme over a 445-frame clip: **1.79% → 0.53%** of a 12-thread machine.

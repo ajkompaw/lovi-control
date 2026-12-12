@@ -62,7 +62,7 @@ Measured on the same machine:
 
 | | Vendor app | Lovi Control (dashboard) | Lovi Control (video overlay) |
 |---|---:|---:|---:|
-| CPU | 2.50 % of 12 threads | **0.14 %** | **0.53 %** |
+| CPU | 2.50 % of 12 threads | **0.10 %** | **0.53 %** |
 | RAM | 855 MB | **~40 MB** | **~53 MB** |
 | Processes | 5 | **1** | **1** |
 
