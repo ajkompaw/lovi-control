@@ -59,6 +59,11 @@ No vendor software, no Electron, no background bloat: a small Rust daemon speaks
   <em>Digoo-style themes rendered by the native procedural engine — tiny-skia paths, gradient arcs, filled sparklines, real glow, needles, radar sweep and frosted glass. 20 system themes, same palette, English labels.</em>
 </p>
 
+<p align="center">
+  <img src="docs/digoo-elements.png" width="860" alt="Per-element editor for the Digoo themes"><br>
+  <em>Every part of every Digoo theme is editable one by one: show/hide, colour, alpha, glow and text size, saved into the theme and live on the panel.</em>
+</p>
+
 ## Why
 
 The vendor app that ships with these panels is a ~1 GB Electron bundle that idles at roughly **1/3 of a CPU core and ~850 MB of RAM**. This replacement renders the same 480x480 JPEG dashboard from **~40 MB**, and adds features the vendor app never had (theme designer, live media artwork, weather, FPS overlay).
@@ -78,7 +83,8 @@ The overlay column is a 20 fps clip behind a 7-widget theme (cover art, spectrum
 - **Dashboards** — CPU/GPU/RAM/disk/uptime widgets, animated bars and rings, sparklines, clocks, text, images.
 - **Theme designer** — drag/resize/select widgets on a 480×480 canvas, per-part colours, gradients, opacity (hex + alpha), installed system fonts with bold/italic/underline, z-order, named theme save/load with a live thumbnail grid.
 - **Built-in themes** — `paper` (light), `midnight`, `neon`, `minimal`; anything you save joins them.
-- **Digoo-style themes** — a native-Rust port of the Digoo LCD Studio palettes (`digoo-*`) drawn by a procedural engine (tiny-skia paths, gradient arcs, filled sparklines, glow text), with the original accent colours, bundled OFL fonts (Rajdhani, Share Tech Mono, Orbitron, Exo 2) and English labels. Batch 1 covers Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD and LED; batch 2 adds Velocity, Clock, Single Ring, Sensor List, Cards, Thermometers, Chronograph, Radar, Frosted Glass, RPG 8-bit and Vertical Bars. The music themes follow.
+- **Digoo-style themes** - a native-Rust port of the Digoo LCD Studio palettes (`digoo-*`) drawn by a procedural engine (tiny-skia paths, gradient arcs, filled sparklines, glow text), with the original accent colours, bundled OFL fonts (Rajdhani, Share Tech Mono, Orbitron, Exo 2) and English labels. Batch 1 covers Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD and LED; batch 2 adds Velocity, Clock, Single Ring, Sensor List, Cards, Thermometers, Chronograph, Radar, Frosted Glass, RPG 8-bit and Vertical Bars. The music themes follow.
+- **Per-element Digoo editor** - select a Digoo theme in Designer and every visual part is listed in the Elements panel: rings, arcs, ticks, needles, cards, rows, labels, values, units, clock, title, glow blobs and backgrounds. Each part can be shown/hidden, recoloured, faded, given its own glow or resized, plus theme-wide title/labels/unit/palette. Edits are written to the theme JSON, re-rendered live in the canvas and hot-reloaded on the panel. Right-click a part to reset it; `elements` in the JSON holds the overrides, so themes stay portable.
 - **Cover-art palette** — a *Tint accents from cover art* switch retints the theme's saturated colours (gradients included) to the current cover's hue, with a live swatch; any colour field can also be pinned to the exact art colour with its `album` chip.
 - **Panel tab** — link health, firmware, model and UID, brightness, orientation override, burn-in guard (pixel shift, idle dim, night off), built-in test patterns (colour bars, ramp, gamma steps, grid, solid fields) and a recent link-event log.
 - **Video / image overlays** — play an MKV/MP4 clip behind your widgets, or use a still image, with crop.

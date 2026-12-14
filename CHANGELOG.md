@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 — every Digoo element editable
+
+- **Per-element editor.** Select a Digoo theme in Designer and the right panel lists every visual part of that theme (14–22 parts): rings, arcs, ticks, needles, cards, rows, bars, labels, values, units, clock, title, glow blobs and backgrounds.
+- Each part supports **show/hide**, **custom colour**, **alpha**, **glow** (on glowing parts) and **size** (on text parts), per theme. Overrides are stored in the theme's `elements` block.
+- **Live editing.** Changes are written to the theme JSON immediately, re-rendered into the Designer canvas by the native renderer, and hot-reloaded by the daemon so the LCD follows along.
+- **Theme colours & labels** section: title, CPU/GPU labels, unit, background, accent, accent 2, muted, text and overall glow.
+- **Reset per element** (right-click its name) and **Reset all**.
+- Defaults are untouched: a theme renders exactly as before until you change a part.
+- Element ids are stable and documented by example in the theme JSON (`"elements": {"cpu_temp": {"color": "#FF0000", "glow": 0.4}}`); text overrides use `"text": "..."`.
+
 ## 0.6.5
 
 - **Glow toned down.** The clock time, the LED digits and the neon temperatures had a wide bloom that smeared the glyphs. The glow radius/strength is now scaled per theme, and the digits stay crisp with a tight halo.

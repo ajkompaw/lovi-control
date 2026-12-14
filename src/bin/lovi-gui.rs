@@ -4,6 +4,8 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[path = "../weather.rs"]
 mod weather;
+#[path = "../digoo_style.rs"]
+mod digoo_style;
 
 // lovi-gui: control panel for the LovingCool LCD daemon.
 // Writes command.json (watched by lovi-rust.exe) and previews the 480x480 result.
@@ -1787,6 +1789,23 @@ fn c32(s: &Option<String>, d: egui::Color32) -> egui::Color32 {
     )
 }
 
+fn hex_to_c32(s: &str) -> Option<egui::Color32> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let rgb = u32::from_str_radix(h, 16).ok()?;
+    Some(egui::Color32::from_rgb(
+        ((rgb >> 16) & 255) as u8,
+        ((rgb >> 8) & 255) as u8,
+        (rgb & 255) as u8,
+    ))
+}
+
+fn c32_to_hex(c: egui::Color32) -> String {
+    format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+
 fn val_of(stats: &serde_json::Value, m: &str) -> (String, f32) {
     let g = |k: &str| stats.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
     match m {
@@ -1906,6 +1925,10 @@ struct Designer {
     fpsv: serde_json::Value,
     specv: serde_json::Value,
     lyrv: serde_json::Value,
+    elements: HashMap<String, digoo_style::Elem>,
+    base_cfg: serde_json::Value,
+    preview_dirty: bool,
+    preview_at: Instant,
 }
 
 fn be16(d: &[u8], o: usize) -> u16 {
@@ -2096,6 +2119,10 @@ impl Designer {
             fpsv: serde_json::Value::Null,
             specv: serde_json::Value::Null,
             lyrv: serde_json::Value::Null,
+            elements: HashMap::new(),
+            base_cfg: serde_json::Value::Null,
+            preview_dirty: false,
+            preview_at: Instant::now(),
         };
         if let Ok(txt) = std::fs::read_to_string(app_dir().join("themes").join("custom.json")) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
@@ -2111,6 +2138,11 @@ impl Designer {
                     s.album = true;
                 }
                 s.renderer = v.get("renderer").and_then(|x| x.as_str()).map(|x| x.to_string());
+                s.elements = v
+                    .get("elements")
+                    .and_then(|e| serde_json::from_value(e.clone()).ok())
+                    .unwrap_or_default();
+                s.base_cfg = v.clone();
             }
         }
         if let Ok(txt) = std::fs::read_to_string(app_dir().join("weather-config.json")) {
@@ -2167,6 +2199,17 @@ impl Designer {
             self.theme_name = name.to_string();
             let _ = bg;
         }
+        self.elements.clear();
+        self.base_cfg = serde_json::Value::Null;
+        if let Ok(txt) = std::fs::read_to_string(app_dir().join("themes").join(format!("{name}.json"))) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                if let Some(e) = v.get("elements") {
+                    self.elements = serde_json::from_value(e.clone()).unwrap_or_default();
+                }
+                self.base_cfg = v;
+            }
+        }
+        self.preview_dirty = true;
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
@@ -2235,6 +2278,312 @@ impl Designer {
                     e.pop_front();
                 }
             }
+        }
+    }
+
+    fn write_style(&mut self) {
+        let name = self.theme_name.clone();
+        let path = app_dir().join("themes").join(format!("{name}.json"));
+        let mut v = if self.base_cfg.is_object() {
+            self.base_cfg.clone()
+        } else {
+            std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .unwrap_or_else(|| serde_json::json!({}))
+        };
+        if !v.is_object() {
+            v = serde_json::json!({});
+        }
+        if self.elements.is_empty() {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("elements");
+            }
+        } else {
+            v["elements"] = serde_json::to_value(&self.elements).unwrap_or(serde_json::Value::Null);
+        }
+        self.base_cfg = v.clone();
+        match std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default()) {
+            Ok(_) => self.status = format!("Saved themes/{name}.json"),
+            Err(e) => self.status = format!("Save failed: {e}"),
+        }
+        self.preview_dirty = true;
+    }
+
+    fn render_live(&mut self) {
+        let dir = app_dir();
+        let exe = dir.join("lovi-rust.exe");
+        if !exe.exists() {
+            return;
+        }
+        let src = dir.join("themes").join(format!("{}.json", self.theme_name));
+        let outdir = dir.join("themes").join("live");
+        let _ = std::fs::create_dir_all(&outdir);
+        let out = outdir.join(format!("{}.png", self.theme_name));
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--render-theme").arg(&src).arg(&out);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.output();
+        let prefix = format!("live-preview:{}:", self.theme_name);
+        self.img_tex.retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    fn base_color(&self, key: &str, def: egui::Color32) -> egui::Color32 {
+        self.base_cfg
+            .get(key)
+            .and_then(|x| x.as_str())
+            .and_then(hex_to_c32)
+            .unwrap_or(def)
+    }
+
+    fn style_color_control(
+        ui: &mut egui::Ui,
+        id: &str,
+        col: &mut Option<String>,
+        def: egui::Color32,
+    ) -> bool {
+        let mut changed = false;
+        ui.push_id(id, |ui| {
+            let mut has = col.is_some();
+            if ui
+                .add(egui::Checkbox::without_text(&mut has))
+                .on_hover_text("Custom colour")
+                .changed()
+            {
+                *col = if has { Some(c32_to_hex(def)) } else { None };
+                changed = true;
+            }
+            if let Some(s) = col {
+                let mut rgb = hex_to_c32(s).unwrap_or(def);
+                let mut arr = [rgb.r(), rgb.g(), rgb.b()];
+                if ui.color_edit_button_srgb(&mut arr).changed() {
+                    rgb = egui::Color32::from_rgb(arr[0], arr[1], arr[2]);
+                    *s = c32_to_hex(rgb);
+                    changed = true;
+                }
+            }
+        });
+        changed
+    }
+
+    fn elements_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        renderer: &str,
+        path: Option<&Path>,
+        crop: Option<Crop>,
+        is_video: bool,
+        fps: u32,
+    ) {
+        ui.set_width(392.0);
+        if self.preview_dirty && self.preview_at.elapsed() > Duration::from_millis(220) {
+            self.preview_at = Instant::now();
+            self.preview_dirty = false;
+            self.render_live();
+        }
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Elements").size(14.0).color(TEXT));
+            ui.label(
+                egui::RichText::new(format!("{} parts", digoo_style::defs(renderer).len()))
+                    .size(11.0)
+                    .color(MUTED),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary_button(ui, "Apply to LCD").clicked() {
+                    self.apply(path, crop, is_video, fps);
+                }
+                if ghost_button(ui, "Reset all").clicked() {
+                    self.elements.clear();
+                    self.write_style();
+                }
+            });
+        });
+        ui.label(
+            egui::RichText::new("Each part: show/hide, colour, alpha, glow and size where it applies.")
+                .size(10.5)
+                .color(MUTED),
+        );
+        ui.add_space(6.0);
+        if !self.status.is_empty() {
+            ui.label(egui::RichText::new(&self.status).size(10.5).color(MUTED));
+        }
+        ui.separator();
+
+        egui::CollapsingHeader::new(
+            egui::RichText::new("Theme colours & labels").size(12.5).color(TEXT),
+        )
+        .default_open(false)
+        .show(ui, |ui| {
+            let mut base_changed = false;
+            for (key, label) in [
+                ("title", "Title"),
+                ("cpu_label", "CPU label"),
+                ("gpu_label", "GPU label"),
+                ("unit", "Unit"),
+            ] {
+                let mut s = self
+                    .base_cfg
+                    .get(key)
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(label).size(11.0).color(MUTED));
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut s).desired_width(150.0))
+                        .changed()
+                    {
+                        self.base_cfg[key] = serde_json::json!(s);
+                        base_changed = true;
+                    }
+                });
+            }
+            for (key, label, def) in [
+                ("bg", "Background", egui::Color32::from_rgb(5, 7, 13)),
+                ("accent", "Accent / CPU", egui::Color32::from_rgb(0, 229, 255)),
+                ("accent2", "Accent 2 / GPU", egui::Color32::from_rgb(255, 46, 136)),
+                ("muted_color", "Muted", egui::Color32::from_rgb(138, 147, 166)),
+                ("text_color", "Text", egui::Color32::WHITE),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(label).size(11.0).color(MUTED));
+                    let mut c = self.base_color(key, def);
+                    let mut arr = [c.r(), c.g(), c.b()];
+                    if ui.color_edit_button_srgb(&mut arr).changed() {
+                        c = egui::Color32::from_rgb(arr[0], arr[1], arr[2]);
+                        self.base_cfg[key] = serde_json::json!(c32_to_hex(c));
+                        base_changed = true;
+                    }
+                });
+            }
+            let mut g = self
+                .base_cfg
+                .get("glow")
+                .and_then(|x| x.as_f64())
+                .unwrap_or(1.0) as f32;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Glow").size(11.0).color(MUTED));
+                if ui
+                    .add(egui::Slider::new(&mut g, 0.0..=2.0).show_value(true))
+                    .changed()
+                {
+                    self.base_cfg["glow"] = serde_json::json!(g);
+                    base_changed = true;
+                }
+            });
+            if base_changed {
+                self.write_style();
+            }
+        });
+
+        ui.add_space(4.0);
+        let defs = digoo_style::defs(renderer);
+        let accent = self.base_color("accent", egui::Color32::from_rgb(0, 229, 255));
+        let mut map = self.elements.clone();
+        let mut changed = false;
+        let mut last_group = "";
+        egui::ScrollArea::vertical()
+            .id_salt("elements-scroll")
+            .auto_shrink([false, false])
+            .max_height(430.0)
+            .show(ui, |ui| {
+                ui.spacing_mut().slider_width = 64.0;
+                for d in defs {
+                    if d.group != last_group {
+                        last_group = d.group;
+                        ui.add_space(7.0);
+                        ui.label(
+                            egui::RichText::new(d.group.to_uppercase())
+                                .size(10.0)
+                                .color(SUB),
+                        );
+                    }
+                    let mut e = map.get(d.id).cloned().unwrap_or_default();
+                    let mut row_changed = false;
+                    ui.horizontal(|ui| {
+                        if d.kinds & digoo_style::HIDE != 0 {
+                            let mut vis = !e.hidden.unwrap_or(false);
+                            if ui
+                                .add(egui::Checkbox::without_text(&mut vis))
+                                .on_hover_text("Visible")
+                                .changed()
+                            {
+                                e.hidden = if vis { None } else { Some(true) };
+                                row_changed = true;
+                            }
+                        }
+                        let lbl = ui.label(
+                            egui::RichText::new(d.label)
+                                .size(11.5)
+                                .color(if e.hidden.unwrap_or(false) { SUB } else { TEXT }),
+                        );
+                        let mut want_reset = false;
+                        lbl.context_menu(|ui| {
+                            if ui.button("Reset this element").clicked() {
+                                ui.close_menu();
+                                want_reset = true;
+                            }
+                        });
+                        if want_reset {
+                            map.remove(d.id);
+                            changed = true;
+                        }
+                        if d.kinds & digoo_style::COLOR != 0
+                            && Self::style_color_control(ui, d.id, &mut e.color, accent)
+                        {
+                            row_changed = true;
+                        }
+                    });
+                    let mut tweak = false;
+                    ui.horizontal(|ui| {
+                        if d.kinds & digoo_style::GLOW != 0 {
+                            let mut g = e.glow.unwrap_or(1.0);
+                            ui.label(egui::RichText::new("glow").size(10.0).color(SUB));
+                            if ui
+                                .add(egui::Slider::new(&mut g, 0.0..=2.0).show_value(false))
+                                .changed()
+                            {
+                                e.glow = if (g - 1.0).abs() < 0.001 { None } else { Some(g) };
+                                tweak = true;
+                            }
+                        }
+                        if d.kinds & digoo_style::SIZE != 0 {
+                            let mut z = e.size.unwrap_or(1.0);
+                            ui.label(egui::RichText::new("size").size(10.0).color(SUB));
+                            if ui
+                                .add(egui::Slider::new(&mut z, 0.5..=1.8).show_value(false))
+                                .changed()
+                            {
+                                e.size = if (z - 1.0).abs() < 0.001 { None } else { Some(z) };
+                                tweak = true;
+                            }
+                        }
+                        if d.kinds & digoo_style::ALPHA != 0 {
+                            let mut a = e.alpha.unwrap_or(255);
+                            ui.label(egui::RichText::new("alpha").size(10.0).color(SUB));
+                            if ui
+                                .add(egui::Slider::new(&mut a, 0..=255).show_value(false))
+                                .changed()
+                            {
+                                e.alpha = if a == 255 { None } else { Some(a) };
+                                tweak = true;
+                            }
+                        }
+                    });
+                    if row_changed || tweak {
+                        if e.is_empty() {
+                            map.remove(d.id);
+                        } else {
+                            map.insert(d.id.to_string(), e);
+                        }
+                        changed = true;
+                    }
+                }
+            });
+        if changed {
+            self.elements = map;
+            self.write_style();
         }
     }
 
@@ -2718,12 +3067,19 @@ impl Designer {
             let ptr = resp.interact_pointer_pos();
 
             if let Some(name) = self.renderer.clone() {
-                let path = app_dir()
-                    .join("themes")
-                    .join("previews")
-                    .join(format!("{name}.png"));
-                let key = format!("theme-preview:{name}");
+                let live = app_dir().join("themes").join("live").join(format!("{}.png", self.theme_name));
+                let shipped = app_dir().join("themes").join("previews").join(format!("{name}.png"));
+                let path = if live.exists() { live } else { shipped };
+                let mtime = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let key = format!("live-preview:{}:{}", self.theme_name, mtime);
                 if !self.img_tex.contains_key(&key) {
+                    let prefix = format!("live-preview:{}:", self.theme_name);
+                    self.img_tex.retain(|k, _| !k.starts_with(&prefix));
                     if let Ok(img) = image::open(&path) {
                         let rgb = img.to_rgb8();
                         let ci = egui::ColorImage::from_rgb(
@@ -3490,6 +3846,12 @@ if self.sel == Some(i) {
             panel_frame(&painter, rect);
 
             ui.add_space(14.0);
+            if let Some(rend) = self.renderer.clone() {
+                ui.vertical(|ui| {
+                    self.elements_panel(ui, &rend, path, crop, is_video, fps);
+                });
+                return;
+            }
             ui.vertical(|ui| {
                 ui.set_width(390.0);
                 ui.horizontal(|ui| {

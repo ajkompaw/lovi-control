@@ -12,6 +12,7 @@ mod audio;
 mod lyrics;
 mod panel;
 mod weather;
+mod digoo_style;
 mod romanize;
 mod themes;
 
@@ -93,6 +94,8 @@ struct Config {
     clock_24h: Option<bool>,
     #[serde(default)]
     glow: Option<f32>,
+    #[serde(default)]
+    elements: std::collections::HashMap<String, digoo_style::Elem>,
 }
 
 #[derive(Deserialize, Clone, Default)]
