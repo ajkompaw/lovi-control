@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.15
+
+- **Fast lyrics no longer flash the previous line.** The Windows media-session position can lag the interpolated clock by up to one 0.9 s poll; when lyric lines are shorter than that, the index stepped back and showed the prior line before catching up. Backward jumps under 2.5 s on the same playing track are now ignored, while real seeks (larger rewinds) still apply. The corrected position is also what `nowplaying.json` publishes, so the Designer/LCD preview follows the panel.
+
 ## 0.5.14
 
 - **Animated dashboards are capped at 10 fps, static ones at 1 fps.** Previously any spectrum widget forced the whole dashboard to render at ~22 fps even though only the bars change that often. Measured with the 7-widget spectrum theme: **1.48% → 0.40%** of a 12-thread machine. A static dashboard (18 widgets, 1 fps) is **0.10%**.
