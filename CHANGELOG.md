@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.4
+
+- **“Apply to LCD” no longer overwrites procedural theme files.** `apply()` called `save()` first, which wrote the widget editor’s empty layout over the selected `digoo-*.json`, erasing its `renderer`. The daemon then fell back to overlay and kept playing your Media video. The procedural check now runs before saving, and `save()` refuses to write renderer themes.
+- Restored all 20 Digoo theme configs on disk; applying a tile now writes `{"mode":"dashboard","theme":"digoo-…"}` and leaves the JSON intact.
+- Verified in the GUI: select a tile → Apply → command is dashboard with that theme, renderer still present.
+
 ## 0.6.3
 
 - **Procedural themes now actually reach the panel.** “Apply to LCD” was sending overlay mode with no media path; the overlay arm only sends when it has a video/image, so nothing was pushed. The GUI now writes `dashboard` mode for any theme with a `renderer`, and the daemon converts `overlay` without a path to `dashboard` as a fallback.
