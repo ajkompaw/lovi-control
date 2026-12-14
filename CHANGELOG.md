@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3
+
+- **Procedural themes now actually reach the panel.** “Apply to LCD” was sending overlay mode with no media path; the overlay arm only sends when it has a video/image, so nothing was pushed. The GUI now writes `dashboard` mode for any theme with a `renderer`, and the daemon converts `overlay` without a path to `dashboard` as a fallback.
+- **Designer canvas shows procedural themes.** The canvas loads the rendered preview for the selected renderer (`themes/previews/<renderer>.png`), so rings/gauges/radar/etc. are visible while editing instead of an empty canvas.
+- Added renderer-named preview aliases (`neon.png`, `aneis.png`, `radar.png`, …) alongside the theme-named ones.
+
 ## 0.6.2 — Digoo themes, batch 2
 
 - **Eleven more system themes, procedural**: Velocity (gauge with ticks, hot zone and needle), Clock (glowing time, 60 ticks, seconds ring), Single Ring (CPU/GPU alternates every 6 s), Sensor List, Graph Cards, Thermometers, Chronograph (hands, subdials, needles), Radar (sweeping beam with fading trail and blips), Frosted Glass (blurred gradient + translucent cards), RPG 8-bit (160 px pixel art upscaled nearest) and Vertical Bars.

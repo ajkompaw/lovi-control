@@ -1886,7 +1886,7 @@ struct Designer {
     anim: HashMap<String, f32>,
     theme_name: String,
     theme_files: Vec<String>,
-    theme_cache: HashMap<String, (Option<String>, f32, Vec<W>, bool)>,
+    theme_cache: HashMap<String, (Option<String>, f32, Vec<W>, bool, Option<String>)>,
     font_list: Vec<(String, String)>,
     fam_map: HashMap<String, egui::FontFamily>,
     fonts_dirty: bool,
@@ -1901,6 +1901,7 @@ struct Designer {
     wx_city: String,
     wx_unit: String,
     view: usize,
+    renderer: Option<String>,
     album: bool,
     fpsv: serde_json::Value,
     specv: serde_json::Value,
@@ -2090,6 +2091,7 @@ impl Designer {
             wx_city: String::new(),
             wx_unit: "C".into(),
             view: 0,
+            renderer: None,
             album: false,
             fpsv: serde_json::Value::Null,
             specv: serde_json::Value::Null,
@@ -2108,6 +2110,7 @@ impl Designer {
                 if v.get("palette").and_then(|x| x.as_str()) == Some("album") {
                     s.album = true;
                 }
+                s.renderer = v.get("renderer").and_then(|x| x.as_str()).map(|x| x.to_string());
             }
         }
         if let Ok(txt) = std::fs::read_to_string(app_dir().join("weather-config.json")) {
@@ -2146,7 +2149,8 @@ impl Designer {
                             .get("widgets")
                             .and_then(|x| serde_json::from_value(x.clone()).ok())
                             .unwrap_or_default();
-                        self.theme_cache.insert(n.clone(), (bg, scrim, ws, pal));
+                        let rend = v.get("renderer").and_then(|x| x.as_str()).map(|x| x.to_string());
+                        self.theme_cache.insert(n.clone(), (bg, scrim, ws, pal, rend));
                     }
                 }
                 self.theme_files.push(n);
@@ -2155,10 +2159,11 @@ impl Designer {
     }
 
     fn load_theme(&mut self, name: &str) {
-        if let Some((bg, scrim, ws, pal)) = self.theme_cache.get(name) {
+        if let Some((bg, scrim, ws, pal, rend)) = self.theme_cache.get(name) {
             self.widgets = ws.clone();
             self.scrim = *scrim;
             self.album = *pal;
+            self.renderer = rend.clone();
             self.theme_name = name.to_string();
             let _ = bg;
         }
@@ -2249,23 +2254,42 @@ impl Designer {
 
     fn apply(&mut self, path: Option<&Path>, crop: Option<Crop>, is_video: bool, fps: u32) {
         self.save();
-        let mut v = serde_json::json!({
-            "mode": "overlay",
-            "theme": self.theme_name.clone(),
-            "video": is_video,
-            "fps": fps,
-        });
-        if let Some(p) = path {
-            v["path"] = serde_json::json!(p.to_string_lossy());
-        }
-        if let Some(c) = crop {
-            v["crop"] = serde_json::json!({"x": c.x, "y": c.y, "size": c.size});
+        let theme_file = app_dir()
+            .join("themes")
+            .join(format!("{}.json", self.theme_name));
+        let is_proc = std::fs::read_to_string(&theme_file)
+            .map(|t| t.contains("\"renderer\""))
+            .unwrap_or(false);
+        let mut v = if is_proc {
+            serde_json::json!({
+                "mode": "dashboard",
+                "theme": self.theme_name.clone(),
+            })
+        } else {
+            serde_json::json!({
+                "mode": "overlay",
+                "theme": self.theme_name.clone(),
+                "video": is_video,
+                "fps": fps,
+            })
+        };
+        if !is_proc {
+            if let Some(p) = path {
+                v["path"] = serde_json::json!(p.to_string_lossy());
+            }
+            if let Some(c) = crop {
+                v["crop"] = serde_json::json!({"x": c.x, "y": c.y, "size": c.size});
+            }
         }
         let dir = app_dir();
         let tmp = dir.join("command.tmp");
         if std::fs::write(&tmp, v.to_string()).is_ok() {
             let _ = std::fs::rename(tmp, dir.join("command.json"));
-            self.status = "Applied to LCD (overlay)".into();
+            self.status = if is_proc {
+                "Applied to LCD (procedural theme)".into()
+            } else {
+                "Applied to LCD (overlay)".into()
+            };
         }
     }
 
@@ -2539,7 +2563,7 @@ impl Designer {
                                         egui::Color32::WHITE,
                                     );
                                 }
-                            } else if let Some((bg, _scrim, ws, pal)) = cache.get(&name) {
+                            } else if let Some((bg, _scrim, ws, pal, _rend)) = cache.get(&name) {
                                 p.rect_filled(
                                     rect.shrink(1.0),
                                     8.0,
@@ -2686,6 +2710,35 @@ impl Designer {
 
             let to_screen = |r: egui::Rect| egui::Rect::from_min_size(rect.min + r.min.to_vec2(), r.size());
             let ptr = resp.interact_pointer_pos();
+
+            if let Some(name) = self.renderer.clone() {
+                let path = app_dir()
+                    .join("themes")
+                    .join("previews")
+                    .join(format!("{name}.png"));
+                let key = format!("theme-preview:{name}");
+                if !self.img_tex.contains_key(&key) {
+                    if let Ok(img) = image::open(&path) {
+                        let rgb = img.to_rgb8();
+                        let ci = egui::ColorImage::from_rgb(
+                            [rgb.width() as usize, rgb.height() as usize],
+                            rgb.as_raw(),
+                        );
+                        self.img_tex.insert(
+                            key.clone(),
+                            ctx.load_texture(&key, ci, egui::TextureOptions::LINEAR),
+                        );
+                    }
+                }
+                if let Some(tex) = self.img_tex.get(&key) {
+                    painter.image(
+                        tex.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
+            }
 
             let mut fams: Vec<egui::FontFamily> = Vec::new();
             for idx in 0..self.widgets.len() {

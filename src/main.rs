@@ -2782,6 +2782,17 @@ fn main() -> Result<()> {
                         ));
                     }
                 }
+                // Overlay needs media. Without a path (e.g. "Apply to LCD" with only a
+                // theme selected) render the theme as a dashboard instead of idling.
+                if cmd.mode == "overlay"
+                    && cmd
+                        .path
+                        .as_deref()
+                        .map(|p| p.trim().is_empty())
+                        .unwrap_or(true)
+                {
+                    cmd.mode = "dashboard".into();
+                }
 
                 {
                     let stamp = fs::metadata(dir.join("panel-config.json")).ok().and_then(|m| m.modified().ok());
