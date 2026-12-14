@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "lovi-rust"
-version = "0.5.17"
+version = "0.6.0"
 dependencies = [
  "ab_glyph",
  "anyhow",

@@ -112,6 +112,7 @@ struct Widget {
     #[serde(default)] lines: Option<i32>,
     #[serde(default)] hl_bg: Option<String>,
     #[serde(default)] hl_pad: Option<i32>,
+    #[serde(default)] show_label: Option<bool>,
 }
 
 type Hist = HashMap<String, VecDeque<f64>>;
@@ -121,15 +122,17 @@ type Anim = HashMap<String, f32>;
 fn metric_label(m: &str) -> &'static str {
     match m {
         "cpu" => "CPU",
-        "cpu_temp" => "CPU TEMP",
+        "cpu_load" => "CPU",
+        "cpu_temp" | "cpu_temp_deg" => "CPU TEMP",
         "gpu" => "GPU",
-        "gpu_temp" => "GPU TEMP",
-        "ram" | "ram_pct" => "RAM",
+        "gpu_load" => "GPU",
+        "gpu_temp" | "gpu_temp_deg" => "GPU TEMP",
+        "ram" | "ram_pct" | "ram_load" => "RAM",
         "disk" | "disk_pct" => "DISK",
         "uptime" => "UPTIME",
         "gpu_power" => "GPU POWER",
         "gpu_fan" => "GPU FAN",
-        "vram" | "vram_pct" => "VRAM",
+        "vram" | "vram_pct" | "vram_load" | "gpu_vram" => "VRAM",
         "net_down" | "net_up" => "NETWORK",
         "ping" => "PING",
         _ => "",
@@ -144,6 +147,27 @@ fn blend(dst: &mut RgbImage, src: &RgbImage, a: f32) {
         }
     }
 }
+fn parse_rgba(s: &Option<String>, d: (Rgb<u8>, u8)) -> (Rgb<u8>, u8) {
+    let Some(s) = s else { return d };
+    let h = s.trim_start_matches('#');
+    if h.len() == 6 {
+        if let Ok(n) = u32::from_str_radix(h, 16) {
+            return (
+                Rgb([((n >> 16) & 0xFF) as u8, ((n >> 8) & 0xFF) as u8, (n & 0xFF) as u8]),
+                255,
+            );
+        }
+    } else if h.len() == 8 {
+        if let Ok(n) = u32::from_str_radix(h, 16) {
+            return (
+                Rgb([((n >> 24) & 0xFF) as u8, ((n >> 16) & 0xFF) as u8, ((n >> 8) & 0xFF) as u8]),
+                (n & 0xFF) as u8,
+            );
+        }
+    }
+    d
+}
+
 fn parse_color(s: &Option<String>, fallback: Rgb<u8>) -> Rgb<u8> {
     let Some(s) = s else { return fallback };
     let h = s.trim_start_matches('#');
@@ -593,17 +617,39 @@ fn metric(st: &Stats, name: &str) -> (String, f64) {
     let disk_pct = if st.disk_total > 0.0 { (1.0 - st.disk_free / st.disk_total) * 100.0 } else { 0.0 };
     match name {
         "cpu" => (format!("{:.0} %", st.cpu), st.cpu as f64),
+        "cpu_load" => (format!("{:.0}%", st.cpu), st.cpu as f64),
         "cpu_temp" => match st.cpu_temp {
             Some(t) => (format!("{t} C"), t as f64),
+            None => ("--".into(), 0.0),
+        },
+        "cpu_temp_deg" => match st.cpu_temp {
+            Some(t) => (format!("{t}\u{00b0}"), t as f64),
             None => ("--".into(), 0.0),
         },
         "gpu" => match st.gpu {
             Some(g) => (format!("{g} %"), g as f64),
             None => ("--".into(), 0.0),
         },
+        "gpu_load" => match st.gpu {
+            Some(g) => (format!("{g}%"), g as f64),
+            None => ("--".into(), 0.0),
+        },
         "gpu_temp" => match st.gpu_temp {
             Some(t) => (format!("{t} C"), t as f64),
             None => ("--".into(), 0.0),
+        },
+        "gpu_temp_deg" => match st.gpu_temp {
+            Some(t) => (format!("{t}\u{00b0}"), t as f64),
+            None => ("--".into(), 0.0),
+        },
+        "ram_load" => (format!("{ram_pct:.0}%"), ram_pct),
+        "vram_load" => match (st.vram_used, st.vram_total) {
+            (Some(u), Some(t)) if t > 0.0 => (format!("{:.0}%", u / t * 100.0), u / t * 100.0),
+            _ => ("--".into(), 0.0),
+        },
+        "gpu_vram" => match (st.vram_used, st.vram_total) {
+            (Some(u), Some(t)) => (format!("{:.1} / {:.0} GB", u, t), if t > 0.0 { u / t * 100.0 } else { 0.0 }),
+            _ => ("--".into(), 0.0),
         },
         "ram" => (format!("{:.1} / {:.1} GB", st.mem_used, st.mem_total), ram_pct),
         "ram_pct" => (format!("{ram_pct:.0} %"), ram_pct),
@@ -665,8 +711,15 @@ impl Painter {
         if let Some(f) = self.fonts.borrow().get(&key) {
             return f.clone();
         }
-        let base: std::path::PathBuf = if spec.contains('\\') {
+        let base: std::path::PathBuf = if spec.contains('\\') || spec.contains('/') {
             std::path::PathBuf::from(&spec)
+        } else if spec.to_ascii_lowercase().ends_with(".ttf") || spec.to_ascii_lowercase().ends_with(".otf") {
+            let rel = app_dir().join(&spec);
+            if rel.exists() {
+                rel
+            } else {
+                std::path::PathBuf::from(format!(r"C:\Windows\Fonts\{spec}"))
+            }
         } else {
             let name = if spec.trim().is_empty() { "segoeui" } else { spec.as_str() };
             std::path::PathBuf::from(format!(r"C:\Windows\Fonts\{name}.ttf"))
@@ -1271,7 +1324,21 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
             );
         }
         "rect" => {
-            rounded_rect(img, x, y, ww, hh, w.radius.unwrap_or(0), parse_color(&w.color, PANEL));
+            let (col, alpha) = parse_rgba(&w.color, (PANEL, 255));
+            if alpha >= 250 {
+                rounded_rect(img, x, y, ww, hh, w.radius.unwrap_or(0), col);
+            } else {
+                rounded_rect_blend(
+                    img,
+                    x,
+                    y,
+                    ww,
+                    hh,
+                    w.radius.unwrap_or(0),
+                    col,
+                    alpha as f32 / 255.0,
+                );
+            }
         }
         "ring" => {
             let m = w.metric.as_deref().unwrap_or("cpu");
@@ -1319,17 +1386,24 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
             let lf = p.font(fam, b, i);
             let (lw, _lh) = imageproc::drawing::text_size(PxScale::from(ls), &lf, &label);
             let gap = (ls * 0.18).max(2.0) as i32;
-            let block = ts as i32 + if label.is_empty() { 0 } else { gap + ls as i32 };
+            let show_value = w.show_value.unwrap_or(true);
+            let show_label = w.show_label.unwrap_or(true) && !label.is_empty();
+            let block = (if show_value { ts as i32 } else { 0 })
+                + if show_label { gap + ls as i32 } else { 0 };
             let top = cy - block / 2;
-            p.text(img, ts, cx - vw as i32 / 2, top, &val, vcol, fam, b, i, u);
-            if !label.is_empty() {
-                p.text(img, ls, cx - lw as i32 / 2, top + ts as i32 + gap, &label, lcol, fam, b, i, u);
+            if show_value {
+                p.text(img, ts, cx - vw as i32 / 2, top, &val, vcol, fam, b, i, u);
+            }
+            if show_label {
+                p.text(img, ls, cx - lw as i32 / 2, top + if show_value { ts as i32 + gap } else { 0 }, &label, lcol, fam, b, i, u);
             }
         }
         "graph" => {
             let m = w.metric.as_deref().unwrap_or("cpu");
             let (val, pct) = metric(st, m);
-            draw_filled_rect_mut(img, Rect::at(x, y).of_size(ww as u32, hh as u32), parse_color(&w.bg, PANEL));
+            if w.bg.as_deref() != Some("none") {
+                draw_filled_rect_mut(img, Rect::at(x, y).of_size(ww as u32, hh as u32), parse_color(&w.bg, PANEL));
+            }
             if let Some(d) = hist.get(m) {
                 let n = d.len();
                 if n > 1 {

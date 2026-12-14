@@ -1683,6 +1683,8 @@ struct W {
     hl_bg: Option<String>,
     #[serde(default)]
     hl_pad: Option<i32>,
+    #[serde(default)]
+    show_label: Option<bool>,
 }
 
 fn lerp32(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
@@ -1760,11 +1762,20 @@ fn val_of(stats: &serde_json::Value, m: &str) -> (String, f32) {
     let g = |k: &str| stats.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
     match m {
         "cpu" => (format!("{:.0} %", g("cpu")), g("cpu")),
+        "cpu_load" => (format!("{:.0}%", g("cpu")), g("cpu")),
         "cpu_temp" => (format!("{:.0} C", g("cpu_temp")), g("cpu_temp")),
+        "cpu_temp_deg" => (format!("{:.0}\u{00b0}", g("cpu_temp")), g("cpu_temp")),
         "gpu" => (format!("{:.0} %", g("gpu")), g("gpu")),
+        "gpu_load" => (format!("{:.0}%", g("gpu")), g("gpu")),
         "gpu_temp" => (format!("{:.0} C", g("gpu_temp")), g("gpu_temp")),
+        "gpu_temp_deg" => (format!("{:.0}\u{00b0}", g("gpu_temp")), g("gpu_temp")),
         "ram" => (format!("{:.1}/{:.1} GB", g("ram_used"), g("ram_total")), g("ram_pct")),
         "ram_pct" => (format!("{:.0} %", g("ram_pct")), g("ram_pct")),
+        "ram_load" => (format!("{:.0}%", g("ram_pct")), g("ram_pct")),
+        "vram_load" => (format!("{:.0}%", if g("vram_total") > 0.0 { g("vram_used") / g("vram_total") * 100.0 } else { 0.0 }), if g("vram_total") > 0.0 { g("vram_used") / g("vram_total") * 100.0 } else { 0.0 }),
+        "gpu_vram" => (format!("{:.1}/{:.0} GB", g("vram_used"), g("vram_total")), if g("vram_total") > 0.0 { g("vram_used") / g("vram_total") * 100.0 } else { 0.0 }),
+        "gpu_power" => (format!("{:.0} W", g("gpu_power")), g("gpu_power")),
+        "net_down" => (format!("{:.1} MB/s", g("net_down")), g("net_down") * 10.0),
         "disk" => (format!("{:.0} GB", g("disk_free")), g("disk_pct")),
         "disk_pct" => (format!("{:.0} %", g("disk_pct")), g("disk_pct")),
         "uptime" => {
@@ -2279,6 +2290,7 @@ impl Designer {
             lines: None,
             hl_bg: None,
             hl_pad: None,
+            show_label: None,
         };
         match kind {
             "text" => {
@@ -3208,13 +3220,22 @@ impl Designer {
                         let ls = w.label_size.unwrap_or((rad * 0.22).max(8.0));
                         let lcol = c32a(&w.label_color, MUTED, a);
                         let gap = (ls * 0.18).max(2.0);
-                        if label.is_empty() {
-                            painter.text(c, egui::Align2::CENTER_CENTER, &val, egui::FontId::new(vs, fams[i].clone()), vcol);
-                        } else {
-                            let block = vs + gap + ls;
-                            let top = c.y - block / 2.0;
-                            painter.text(egui::pos2(c.x, top + vs / 2.0), egui::Align2::CENTER_CENTER, &val, egui::FontId::new(vs, fams[i].clone()), vcol);
-                            painter.text(egui::pos2(c.x, top + vs + gap + ls / 2.0), egui::Align2::CENTER_CENTER, &label, egui::FontId::new(ls, fams[i].clone()), lcol);
+                        let show_value = w.show_value.unwrap_or(true);
+                        let show_label = w.show_label.unwrap_or(true) && !label.is_empty();
+                        match (show_value, show_label) {
+                            (true, true) => {
+                                let block = vs + gap + ls;
+                                let top = c.y - block / 2.0;
+                                painter.text(egui::pos2(c.x, top + vs / 2.0), egui::Align2::CENTER_CENTER, &val, egui::FontId::new(vs, fams[i].clone()), vcol);
+                                painter.text(egui::pos2(c.x, top + vs + gap + ls / 2.0), egui::Align2::CENTER_CENTER, &label, egui::FontId::new(ls, fams[i].clone()), lcol);
+                            }
+                            (true, false) => {
+                                painter.text(c, egui::Align2::CENTER_CENTER, &val, egui::FontId::new(vs, fams[i].clone()), vcol);
+                            }
+                            (false, true) => {
+                                painter.text(c, egui::Align2::CENTER_CENTER, &label, egui::FontId::new(ls, fams[i].clone()), lcol);
+                            }
+                            _ => {}
                         }
                     }                    "graph" => {
                         let m = w.metric.as_deref().unwrap_or("cpu");
@@ -4565,7 +4586,6 @@ fn paint_widgets(
                     band(135.0, 270.0 * (pct / 100.0).clamp(0.0, 1.0), c32a(&w.color, ACCENT, op));
                 }
                 let vs = (w.value_size.unwrap_or(rad * 0.45) * s).max(8.0);
-                painter.text(c + egui::vec2(0.0, -vs * 0.35), egui::Align2::CENTER_CENTER, val, egui::FontId::proportional(vs), c32a(&w.value_color.clone().or_else(|| w.color.clone()), egui::Color32::WHITE, op));
                 let label = w.label.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| match mtr {
                     "cpu" => "CPU".into(),
                     "cpu_temp" => "CPU TEMP".into(),
@@ -4575,9 +4595,22 @@ fn paint_widgets(
                     "disk" | "disk_pct" => "DISK".into(),
                     _ => String::new(),
                 });
-                if !label.is_empty() {
-                    let ls = (w.label_size.unwrap_or(rad * 0.22) * s).max(7.0);
-                    painter.text(c + egui::vec2(0.0, vs * 0.55), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(ls), c32a(&w.label_color, MUTED, op));
+                let show_value = w.show_value.unwrap_or(true);
+                let show_label = w.show_label.unwrap_or(true) && !label.is_empty();
+                match (show_value, show_label) {
+                    (true, true) => {
+                        painter.text(c + egui::vec2(0.0, -vs * 0.35), egui::Align2::CENTER_CENTER, val, egui::FontId::proportional(vs), c32a(&w.value_color.clone().or_else(|| w.color.clone()), egui::Color32::WHITE, op));
+                        let ls = (w.label_size.unwrap_or(rad * 0.22) * s).max(7.0);
+                        painter.text(c + egui::vec2(0.0, vs * 0.55), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(ls), c32a(&w.label_color, MUTED, op));
+                    }
+                    (true, false) => {
+                        painter.text(c, egui::Align2::CENTER_CENTER, val, egui::FontId::proportional(vs), c32a(&w.value_color.clone().or_else(|| w.color.clone()), egui::Color32::WHITE, op));
+                    }
+                    (false, true) => {
+                        let ls = (w.label_size.unwrap_or(rad * 0.30) * s).max(7.0);
+                        painter.text(c, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(ls), c32a(&w.label_color, MUTED, op));
+                    }
+                    _ => {}
                 }
             }
             "graph" => {

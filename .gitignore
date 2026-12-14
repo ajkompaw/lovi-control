@@ -44,6 +44,7 @@ test*.jpg
 !/themes/midnight.json
 !/themes/neon.json
 !/themes/minimal.json
+!/themes/digoo-*.json
 
 # ---- editors / OS ----
 .vscode/

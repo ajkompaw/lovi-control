@@ -54,6 +54,11 @@ No vendor software, no Electron, no background bloat: a small Rust daemon speaks
   <em>Per-core matrix, network throughput with ping, GPU power and VRAM — all fed by the same one-second sensor loop.</em>
 </p>
 
+<p align="center">
+  <img src="docs/digoo-themes.png" width="860" alt="Digoo-style themes ported to native Rust"><br>
+  <em>Digoo LCD Studio palettes ported to the native engine (batch 1): Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD, LED — same colours, English labels, fully editable in the Designer.</em>
+</p>
+
 ## Why
 
 The vendor app that ships with these panels is a ~1 GB Electron bundle that idles at roughly **1/3 of a CPU core and ~850 MB of RAM**. This replacement renders the same 480x480 JPEG dashboard from **~40 MB**, and adds features the vendor app never had (theme designer, live media artwork, weather, FPS overlay).
@@ -73,6 +78,7 @@ The overlay column is a 20 fps clip behind a 7-widget theme (cover art, spectrum
 - **Dashboards** — CPU/GPU/RAM/disk/uptime widgets, animated bars and rings, sparklines, clocks, text, images.
 - **Theme designer** — drag/resize/select widgets on a 480×480 canvas, per-part colours, gradients, opacity (hex + alpha), installed system fonts with bold/italic/underline, z-order, named theme save/load with a live thumbnail grid.
 - **Built-in themes** — `paper` (light), `midnight`, `neon`, `minimal`; anything you save joins them.
+- **Digoo-style themes** — a native-Rust port of the Digoo LCD Studio palettes (`digoo-*`), with the original accent colours, bundled OFL fonts (Rajdhani, Share Tech Mono, Orbitron, Exo 2) and English labels. Batch 1 covers Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD and LED; later batches add the gauge/thermometer/radar/vinyl widgets and the music themes.
 - **Cover-art palette** — a *Tint accents from cover art* switch retints the theme's saturated colours (gradients included) to the current cover's hue, with a live swatch; any colour field can also be pinned to the exact art colour with its `album` chip.
 - **Panel tab** — link health, firmware, model and UID, brightness, orientation override, burn-in guard (pixel shift, idle dim, night off), built-in test patterns (colour bars, ramp, gamma steps, grid, solid fields) and a recent link-event log.
 - **Video / image overlays** — play an MKV/MP4 clip behind your widgets, or use a still image, with crop.

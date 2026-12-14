@@ -1,0 +1,139 @@
+{
+  "bg": "#05070D",
+  "scrim": 0.0,
+  "widgets": [
+    {
+      "type": "rect",
+      "x": 330,
+      "y": 14,
+      "w": 136,
+      "h": 48,
+      "color": "#0000008C",
+      "radius": 16
+    },
+    {
+      "type": "clock",
+      "x": 342,
+      "y": 22,
+      "w": 112,
+      "h": 34,
+      "size": 30,
+      "format": "%H:%M",
+      "color": "#FFFFFF",
+      "font": "assets/fonts/Rajdhani-Bold.ttf",
+      "bold": true
+    },
+    {
+      "type": "rect",
+      "x": 14,
+      "y": 348,
+      "w": 452,
+      "h": 118,
+      "color": "#00000096",
+      "radius": 22
+    },
+    {
+      "type": "text",
+      "x": 36,
+      "y": 362,
+      "w": 90,
+      "h": 24,
+      "size": 22,
+      "text": "CPU",
+      "color": "#00E5FF",
+      "font": "assets/fonts/Rajdhani-SemiBold.ttf",
+      "bold": true
+    },
+    {
+      "type": "metric",
+      "x": 34,
+      "y": 388,
+      "w": 160,
+      "h": 50,
+      "size": 56,
+      "metric": "cpu_temp_deg",
+      "color": "#FFFFFF",
+      "font": "assets/fonts/Rajdhani-Bold.ttf",
+      "bold": true
+    },
+    {
+      "type": "metric",
+      "x": 210,
+      "y": 396,
+      "w": 90,
+      "h": 28,
+      "size": 30,
+      "metric": "cpu_load",
+      "color": "#FFFFFF",
+      "font": "assets/fonts/Rajdhani-Bold.ttf",
+      "bold": true
+    },
+    {
+      "type": "bar",
+      "x": 36,
+      "y": 442,
+      "w": 180,
+      "h": 8,
+      "metric": "cpu_load",
+      "color": "#00E5FF",
+      "bg": "#1A2028",
+      "radius": 4
+    },
+    {
+      "type": "rect",
+      "x": 240,
+      "y": 362,
+      "w": 2,
+      "h": 90,
+      "color": "#8A93A650",
+      "radius": 1
+    },
+    {
+      "type": "text",
+      "x": 262,
+      "y": 362,
+      "w": 90,
+      "h": 24,
+      "size": 22,
+      "text": "GPU",
+      "color": "#FF2E88",
+      "font": "assets/fonts/Rajdhani-SemiBold.ttf",
+      "bold": true
+    },
+    {
+      "type": "metric",
+      "x": 260,
+      "y": 388,
+      "w": 160,
+      "h": 50,
+      "size": 56,
+      "metric": "gpu_temp_deg",
+      "color": "#FFFFFF",
+      "font": "assets/fonts/Rajdhani-Bold.ttf",
+      "bold": true
+    },
+    {
+      "type": "metric",
+      "x": 430,
+      "y": 396,
+      "w": 90,
+      "h": 28,
+      "size": 30,
+      "metric": "gpu_load",
+      "color": "#FFFFFF",
+      "font": "assets/fonts/Rajdhani-Bold.ttf",
+      "bold": true
+    },
+    {
+      "type": "bar",
+      "x": 262,
+      "y": 442,
+      "w": 180,
+      "h": 8,
+      "metric": "gpu_load",
+      "color": "#FF2E88",
+      "bg": "#1A2028",
+      "radius": 4
+    }
+  ]
+}

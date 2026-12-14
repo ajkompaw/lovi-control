@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 — Digoo themes, batch 1
+
+- **Nine Digoo LCD Studio themes ported to native Rust** (the Python project is reference only — nothing from it runs): Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD and LED. Same accent palette (`#00E5FF` / `#FF2E88` / `#8A93A6` / `#FFFFFF`, per-theme backgrounds), English labels, all widgets editable in the Designer.
+- **Bundled OFL fonts** from the same visual family — Rajdhani, Share Tech Mono, Orbitron, Exo 2 — with licence files. Theme font paths may now be relative to the app folder (`assets/fonts/...`).
+- **Engine support for the port:** metric aliases (`cpu_load`, `ram_load`, `vram_load`, `gpu_vram`, `cpu_temp_deg`, `gpu_temp_deg`, `gpu_power`, `net_down`), 8-digit alpha colours on `rect` (translucent panels over video), transparent `graph` backgrounds (`"bg": "none"`) for overlaying temperature over load, and `ring` `show_value` / `show_label` flags for dual-ring layouts.
+- Measured `digoo-rings` as a static dashboard: **0.49%** of a 12-thread machine.
+- Still to come in later batches: new widgets needed by the remaining themes — vertical bars, thermometer, analog clock face, radar, sensor list, LED glow, vinyl/cassette/radio, plus the 14 music themes.
+
 ## 0.5.17
 
 - **Album art is cached, not re-scaled every frame.** The now-playing widget ran a Lanczos resize of the cover to its widget size on every composed frame. It is now cached per track + size (one cover retained).
