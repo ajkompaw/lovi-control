@@ -11,5 +11,6 @@
   "cpu_label": "CPU",
   "gpu_label": "GPU",
   "clock_24h": true,
+  "glow": 0.35,
   "widgets": []
 }

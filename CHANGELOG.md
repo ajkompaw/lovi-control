@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.5
+
+- **Glow toned down.** The clock time, the LED digits and the neon temperatures had a wide bloom that smeared the glyphs. The glow radius/strength is now scaled per theme, and the digits stay crisp with a tight halo.
+- **New `"glow"` key** in renderer theme JSON: `0.0`–`2.0`, default `1.0`. Shipped values: `digoo-led` 0.35, `digoo-clock` 0.5, `digoo-neon` 0.7. Set `0` to disable the halo entirely.
+- Previews and the README gallery were regenerated with the new glow.
+
 ## 0.6.4
 
 - **“Apply to LCD” no longer overwrites procedural theme files.** `apply()` called `save()` first, which wrote the widget editor’s empty layout over the selected `digoo-*.json`, erasing its `renderer`. The daemon then fell back to overlay and kept playing your Media video. The procedural check now runs before saving, and `save()` refuses to write renderer themes.

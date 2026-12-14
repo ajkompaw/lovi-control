@@ -26,6 +26,7 @@ pub struct Look {
     pub mono: Option<String>,
     pub show_title: bool,
     pub clock24: bool,
+    pub glow: f32,
 }
 
 pub struct Data {
@@ -70,6 +71,7 @@ impl Look {
             mono: Some("assets/fonts/ShareTechMono.ttf".into()),
             show_title: cfg.show_title.unwrap_or(true),
             clock24: cfg.clock_24h.unwrap_or(true),
+            glow: cfg.glow.unwrap_or(1.0).clamp(0.0, 2.0),
         }
     }
     fn bold(&self) -> Option<String> {
@@ -454,8 +456,13 @@ fn glow_text(
     anchor: &str,
     radius: i32,
     strength: i32,
+    scale: f32,
 ) {
     let (w, h) = text_top(p, size, s, font, true);
+    if scale <= 0.01 {
+        text_anchor(img, p, size, x, y, s, col, font, anchor, true);
+        return;
+    }
     let (tx, ty) = match anchor {
         "mm" | "center" => (x - w as f32 / 2.0, y - h as f32 / 2.0),
         "lm" | "left" => (x, y - h as f32 / 2.0),
@@ -466,6 +473,9 @@ fn glow_text(
         "ms" => (x - w as f32 / 2.0, y - h as f32),
         _ => (x, y),
     };
+    let scale = scale.clamp(0.0, 2.0);
+    let radius = ((radius as f32 * scale).round() as i32).max(1);
+    let strength = ((strength as f32 * scale).round() as i32).max(1);
     let pad = radius * 3;
     let x0 = (tx as i32 - pad).max(0);
     let y0 = (ty as i32 - pad).max(0);
@@ -650,7 +660,7 @@ fn neon(look: &Look, data: &Data, p: &Painter) -> RgbImage {
     ] {
         text_anchor(&mut img, p, 28.0, 30.0, y0 + 26.0, label, col, &look.bold(), "lm", true);
         text_anchor(&mut img, p, 24.0, (W - 30) as f32, y0 + 26.0, &extra, look.muted, &look.bold(), "rm", true);
-        glow_text(&mut img, p, 112.0, 26.0, y0 + 150.0, &temp_str(temp, look), col, &look.bold(), "ls", 9, 1);
+        glow_text(&mut img, p, 112.0, 26.0, y0 + 150.0, &temp_str(temp, look), col, &look.bold(), "ls", 9, 1, look.glow);
         text_anchor(&mut img, p, 54.0, (W - 30) as f32, y0 + 118.0, &pct_str(Some(load)), look.text, &look.bold(), "rs", true);
         text_anchor(&mut img, p, 20.0, (W - 30) as f32, y0 + 144.0, "USE", look.muted, &look.semi(), "rs", true);
     }
@@ -920,7 +930,7 @@ fn led(look: &Look, data: &Data, p: &Painter) -> RgbImage {
         let y = 150.0 + i as f32 * 200.0;
         text_anchor(&mut img, p, 28.0, 30.0, y - 60.0, label, *col, &look.bold(), "lm", true);
         text_anchor(&mut img, p, 26.0, 30.0, y - 26.0, &pct_str(*load), Rgb([200, 200, 200]), &look.semi(), "lm", true);
-        glow_text(&mut img, p, 130.0, (W - 110) as f32, y, &temp_str(*temp, look), *col, &look.bold(), "rm", 10, 2);
+        glow_text(&mut img, p, 130.0, (W - 110) as f32, y, &temp_str(*temp, look), *col, &look.bold(), "rm", 10, 2, look.glow);
         text_anchor(&mut img, p, 30.0, (W - 96) as f32, y - 44.0, &format!("\u{00b0}{}", look.unit), *col, &look.bold(), "lm", true);
     }
     text_anchor(&mut img, p, 30.0, (W / 2) as f32, 452.0, &data.clock, Rgb([255, 170, 60]), &look.bold(), "mm", true);
@@ -978,7 +988,7 @@ fn relogio(look: &Look, data: &Data, p: &Painter) -> RgbImage {
         cv.line(240.0 + r1 * a.cos(), 240.0 + r1 * a.sin(), 240.0 + 214.0 * a.cos(), 240.0 + 214.0 * a.sin(), c, 200, 2.0);
     }
     let mut img = cv.finish();
-    glow_text(&mut img, p, 128.0, 240.0, 222.0, &data.clock, look.text, &look.bold(), "mm", 8, 1);
+    glow_text(&mut img, p, 128.0, 240.0, 222.0, &data.clock, look.text, &look.bold(), "mm", 8, 1, look.glow);
     let date = format!("{}, {:02} {}", data.now.format("%a").to_string().to_uppercase(), data.now.day(), data.now.format("%b").to_string().to_uppercase());
     text_anchor(&mut img, p, 30.0, 240.0, 300.0, &date, look.accent, &look.bold(), "mm", true);
     text_anchor(&mut img, p, 20.0, 176.0, 364.0, &look.cpu_label, look.muted, &look.bold(), "mm", true);

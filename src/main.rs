@@ -91,6 +91,8 @@ struct Config {
     gpu_label: Option<String>,
     #[serde(default)]
     clock_24h: Option<bool>,
+    #[serde(default)]
+    glow: Option<f32>,
 }
 
 #[derive(Deserialize, Clone, Default)]
