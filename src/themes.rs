@@ -6,6 +6,7 @@
 use crate::{parse_color, Config, Hist, Painter, Stats, W, H};
 use image::{Rgb, RgbImage};
 use std::collections::VecDeque;
+use chrono::{Datelike, Timelike};
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
 };
@@ -33,6 +34,7 @@ pub struct Data {
     pub cpu_load: f64,
     pub gpu_load: Option<f64>,
     pub ram_load: f64,
+    pub disk_pct: f64,
     pub ram_used: f64,
     pub ram_total: f64,
     pub vram_used: Option<f64>,
@@ -42,6 +44,7 @@ pub struct Data {
     pub net_down: f64,
     pub clock: String,
     pub date: String,
+    pub now: chrono::DateTime<chrono::Local>,
     pub hist_load: Vec<f64>,
     pub hist_load2: Vec<f64>,
     pub hist_temp: Vec<f64>,
@@ -93,6 +96,7 @@ impl Data {
             gpu_temp: st.gpu_temp,
             cpu_load: st.cpu as f64,
             gpu_load: st.gpu.map(|v| v as f64),
+            disk_pct: if st.disk_total > 0.0 { (1.0 - st.disk_free / st.disk_total) * 100.0 } else { 0.0 },
             ram_load: if st.mem_total > 0.0 {
                 st.mem_used / st.mem_total * 100.0
             } else {
@@ -106,6 +110,7 @@ impl Data {
             cpu_clock: st.cpu_clock,
             net_down: st.net_down,
             clock: now.format("%H:%M").to_string(),
+            now,
             date: now.format("%a %d %b").to_string(),
             hist_load: take("cpu"),
             hist_load2: take("gpu"),
@@ -140,6 +145,23 @@ impl Cv {
         let mut pm = Pixmap::new(W as u32, H as u32).unwrap();
         pm.fill(Color::from_rgba8(bg[0], bg[1], bg[2], 255));
         Self { pm }
+    }
+    fn from_rgb(img: &RgbImage) -> Self {
+        let mut data = Vec::with_capacity((W * H * 4) as usize);
+        for px in img.pixels() {
+            data.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+        let pm = Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(W as u32, H as u32).unwrap()).unwrap();
+        Self { pm }
+    }
+    fn pie(&mut self, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, c: Rgb<u8>, a: u8) {
+        let n = 30;
+        let mut pts = vec![(cx, cy)];
+        for i in 0..=n {
+            let ang = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
+            pts.push((cx + r * ang.cos(), cy + r * ang.sin()));
+        }
+        self.poly(&pts, c, a, true);
     }
     fn finish(self) -> RgbImage {
         let data = self.pm.take();
@@ -905,6 +927,429 @@ fn led(look: &Look, data: &Data, p: &Painter) -> RgbImage {
     img
 }
 
+fn velocimetro(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut cv = Cv::new(look.bg);
+    for (cx, cy, load, col) in [
+        (124.0, 210.0, Some(data.cpu_load), look.accent),
+        (356.0, 210.0, data.gpu_load, look.accent2),
+    ] {
+        let r = 100.0;
+        cv.arc(cx, cy, r, 4.0, 150.0, 390.0, look.muted, look.muted, 90, false, false, 96);
+        cv.arc(cx, cy, r, 4.0, 150.0 + 240.0 * 0.75, 390.0, Rgb([255, 59, 59]), Rgb([255, 59, 59]), 200, false, false, 72);
+        for i in 0..=10 {
+            let a = (150.0 + 24.0 * i as f32).to_radians();
+            let r1 = r - 8.0;
+            let r2 = r - if i % 5 == 0 { 22.0 } else { 15.0 };
+            cv.line(cx + r1 * a.cos(), cy + r1 * a.sin(), cx + r2 * a.cos(), cy + r2 * a.sin(), look.text, 200, if i % 5 == 0 { 3.0 } else { 2.0 });
+        }
+        let frac = load.map(|l| (l / 100.0).clamp(0.0, 1.0) as f32).unwrap_or(0.0);
+        cv.arc(cx, cy, r + 12.0, 8.0, 150.0, 150.0 + 240.0 * frac.max(0.01), col, col, 240, false, false, 96);
+        let ang = (150.0 + 240.0 * frac).to_radians();
+        let tip = (cx + (r - 26.0) * ang.cos(), cy + (r - 26.0) * ang.sin());
+        let perp = ang + std::f32::consts::PI / 2.0;
+        let base1 = (cx + 6.0 * perp.cos(), cy + 6.0 * perp.sin());
+        let base2 = (cx - 6.0 * perp.cos(), cy - 6.0 * perp.sin());
+        cv.poly(&[base1, tip, base2], col, 255, true);
+        cv.circle(cx, cy, 11.0, look.text, 255);
+    }
+    let mut img = cv.finish();
+    header(&mut img, p, look, data);
+    for (cx, cy, temp, load, col, label) in [
+        (124.0, 210.0, data.cpu_temp, Some(data.cpu_load), look.accent, &look.cpu_label),
+        (356.0, 210.0, data.gpu_temp, data.gpu_load, look.accent2, &look.gpu_label),
+    ] {
+        text_anchor(&mut img, p, 24.0, cx, cy - 38.0, label, col, &look.bold(), "mm", true);
+        text_anchor(&mut img, p, 34.0, cx, cy + 58.0, &pct_str(load), look.text, &look.bold(), "mm", true);
+        text_anchor(&mut img, p, 52.0, cx, cy + 128.0, &temp_str(temp, look), temp_color(temp, look), &look.bold(), "mm", true);
+    }
+    text_anchor(&mut img, p, 22.0, (W / 2) as f32, 452.0, &format!("RAM {}   |   NET {}", pct_str(Some(data.ram_load)), rate_str(data.net_down)), look.muted, &look.semi(), "mm", true);
+    img
+}
+
+fn relogio(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut cv = Cv::new(look.bg);
+    let sec = data.now.second() as f32 + data.now.nanosecond() as f32 / 1e9;
+    cv.arc(240.0, 240.0, 222.0, 6.0, 0.0, 360.0, look.muted, look.muted, 40, false, false, 120);
+    cv.arc(240.0, 240.0, 222.0, 6.0, -90.0, -90.0 + 360.0 * sec / 60.0, look.accent, look.accent, 255, false, false, 60);
+    for i in 0..60 {
+        let a = (-90.0 + i as f32 * 6.0).to_radians();
+        let r1 = if i % 5 == 0 { 206.0 } else { 210.0 };
+        let c = if i % 5 == 0 { look.text } else { look.muted };
+        cv.line(240.0 + r1 * a.cos(), 240.0 + r1 * a.sin(), 240.0 + 214.0 * a.cos(), 240.0 + 214.0 * a.sin(), c, 200, 2.0);
+    }
+    let mut img = cv.finish();
+    glow_text(&mut img, p, 128.0, 240.0, 222.0, &data.clock, look.text, &look.bold(), "mm", 8, 1);
+    let date = format!("{}, {:02} {}", data.now.format("%a").to_string().to_uppercase(), data.now.day(), data.now.format("%b").to_string().to_uppercase());
+    text_anchor(&mut img, p, 30.0, 240.0, 300.0, &date, look.accent, &look.bold(), "mm", true);
+    text_anchor(&mut img, p, 20.0, 176.0, 364.0, &look.cpu_label, look.muted, &look.bold(), "mm", true);
+    text_anchor(&mut img, p, 32.0, 176.0, 392.0, &temp_str(data.cpu_temp, look), temp_color(data.cpu_temp, look), &look.bold(), "mm", true);
+    text_anchor(&mut img, p, 20.0, 304.0, 364.0, &look.gpu_label, look.muted, &look.bold(), "mm", true);
+    text_anchor(&mut img, p, 32.0, 304.0, 392.0, &temp_str(data.gpu_temp, look), temp_color(data.gpu_temp, look), &look.bold(), "mm", true);
+    img
+}
+
+fn anel_unico(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let gpu = (data.now.timestamp() / 6) % 2 == 1;
+    let (label, temp, load, c1, c2) = if gpu {
+        (&look.gpu_label, data.gpu_temp, data.gpu_load, look.accent2, look.accent)
+    } else {
+        (&look.cpu_label, data.cpu_temp, Some(data.cpu_load), look.accent, look.accent2)
+    };
+    let frac = pct_temp(temp);
+    let mut cv = Cv::new(look.bg);
+    cv.arc(240.0, 240.0, 206.0, 28.0, 0.0, 360.0, look.muted, look.muted, 38, false, false, 120);
+    if frac > 0.0 {
+        cv.arc(240.0, 240.0, 206.0, 28.0, -90.0, -90.0 + 360.0 * frac.max(0.02) as f32, c1, c2, 255, false, true, 120);
+    }
+    let mut img = cv.finish();
+    text_anchor(&mut img, p, 34.0, 240.0, 142.0, label, c1, &look.bold(), "mm", true);
+    text_anchor(&mut img, p, 150.0, 250.0, 300.0, &temp_str(temp, look), look.text, &look.bold(), "ms", true);
+    text_anchor(&mut img, p, 28.0, 240.0, 350.0, &format!("USE {}", pct_str(load)), look.muted, &look.semi(), "mm", true);
+    for i in 0..2 {
+        let x = 228.0 + i as f32 * 24.0;
+        let on = (i == 1) == gpu;
+        let mut dot = Cv::from_rgb(&img);
+        dot.circle(x, 395.0, 5.0, if on { c1 } else { look.muted }, if on { 255 } else { 90 });
+        img = dot.finish();
+    }
+    img
+}
+
+fn lista(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut cv = Cv::new(Rgb([8, 10, 14]));
+    let mono = look.mono();
+    let green = Rgb([120, 230, 140]);
+    let rows = [
+        ("TEMP", temp_str(data.cpu_temp, look), some_pct(data.cpu_temp.map(|t| ((t as f64 - 20.0) / 75.0).clamp(0.0, 1.0))), look.accent),
+        ("USE", pct_str(Some(data.cpu_load)), Some(data.cpu_load / 100.0), look.accent),
+        ("CLK", format!("{:.2} GHz", data.cpu_clock), Some((data.cpu_clock / 5.8).clamp(0.0, 1.0)), look.accent),
+        ("TEMP", temp_str(data.gpu_temp, look), some_pct(data.gpu_temp.map(|t| ((t as f64 - 20.0) / 75.0).clamp(0.0, 1.0))), look.accent2),
+        ("USE", pct_str(data.gpu_load), data.gpu_load.map(|v| v / 100.0), look.accent2),
+        ("VRAM", match (data.vram_used, data.vram_total) { (Some(u), Some(t)) => format!("{u:.1} / {t:.0} GB"), _ => "--".into() }, data.vram_used.zip(data.vram_total).map(|(u, t)| if t > 0.0 { u / t } else { 0.0 }), green),
+        ("PWR", data.gpu_power.map(|v| format!("{v} W")).unwrap_or_else(|| "--".into()), Some(data.gpu_power.unwrap_or(0) as f64 / 300.0), look.accent2),
+        ("RAM", pct_str(Some(data.ram_load)), Some(data.ram_load / 100.0), green),
+        ("DISK", pct_str(Some(data.disk_pct)), Some(data.disk_pct / 100.0), green),
+        ("DOWN", rate_str(data.net_down), Some((data.net_down * 10.0) / 100.0), green),
+    ];
+    for (i, (_label, _v, frac, col)) in rows.iter().enumerate() {
+        let y = 62.0 + i as f32 * 29.0;
+        if i % 2 == 0 {
+            cv.rect(12.0, y - 14.5, (W - 12) as f32, 29.0, Rgb([255, 255, 255]), 9);
+        }
+        if let Some(f) = frac {
+            cv.bar(210.0, y - 4.0, 340.0, y + 4.0, *f, *col, look.muted);
+        }
+    }
+    let mut img = cv.finish();
+    text_anchor(&mut img, p, 19.0, 18.0, 24.0, "SENSORS", look.accent, &mono, "lm", false);
+    text_anchor(&mut img, p, 19.0, (W - 18) as f32, 24.0, &data.clock, look.text, &mono, "rm", false);
+    let mut y = 62.0;
+    for (i, (label, val, _frac, col)) in rows.iter().enumerate() {
+        let group = match i {
+            0..=2 => look.cpu_label.as_str(),
+            3..=4 | 6 => look.gpu_label.as_str(),
+            _ => "",
+        };
+        text_anchor(&mut img, p, 19.0, 22.0, y, &format!("{} {}", group, label).trim().to_uppercase(), *col, &mono, "lm", false);
+        text_anchor(&mut img, p, 19.0, (W - 22) as f32, y, val, look.text, &mono, "rm", false);
+        y += 29.0;
+    }
+    img
+}
+
+fn some_pct(v: Option<f64>) -> Option<f64> {
+    v
+}
+
+fn cartoes(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut cv = Cv::new(look.bg);
+    let cards: [(String, Option<u32>, Option<f64>, String, Rgb<u8>, &Vec<f64>, f64, f64); 6] = [
+        (format!("{} TEMP", look.cpu_label), data.cpu_temp, Some(pct_temp(data.cpu_temp)), temp_str(data.cpu_temp, look), look.accent, &data.hist_temp, 20.0, 100.0),
+        (format!("{} USE", look.cpu_label), None, Some(data.cpu_load / 100.0), pct_str(Some(data.cpu_load)), look.accent, &data.hist_load, 0.0, 100.0),
+        (format!("{} TEMP", look.gpu_label), data.gpu_temp, Some(pct_temp(data.gpu_temp)), temp_str(data.gpu_temp, look), look.accent2, &data.hist_temp2, 20.0, 100.0),
+        (format!("{} USE", look.gpu_label), None, data.gpu_load.map(|v| v / 100.0), pct_str(data.gpu_load), look.accent2, &data.hist_load2, 0.0, 100.0),
+        ("RAM".into(), None, Some(data.ram_load / 100.0), pct_str(Some(data.ram_load)), Rgb([120, 230, 140]), &data.hist_load, 0.0, 100.0),
+        ("DOWNLOAD".into(), None, Some((data.net_down * 10.0) / 100.0), rate_str(data.net_down), Rgb([255, 190, 60]), &data.hist_load, 0.0, 100.0),
+    ];
+    for (i, (_label, _t, _frac, _v, col, hist, vmin, vmax)) in cards.iter().enumerate() {
+        let x0 = 14.0 + (i % 2) as f32 * 230.0;
+        let y0 = 58.0 + (i / 2) as f32 * 140.0;
+        cv.rrect(x0, y0, 222.0, 132.0, 16.0, Rgb([255, 255, 255]), 14);
+        cv.rrect_outline(x0, y0, 222.0, 132.0, 16.0, *col, 70, 2.0);
+        cv.sparkline(x0 + 10.0, y0 + 76.0, x0 + 212.0, y0 + 122.0, hist, *col, *vmin, *vmax, 45, 2.0);
+    }
+    let mut img = cv.finish();
+    header(&mut img, p, look, data);
+    for (i, (label, _t, _frac, val, col, _h, _min, _max)) in cards.iter().enumerate() {
+        let x0 = 14.0 + (i % 2) as f32 * 230.0;
+        let y0 = 58.0 + (i / 2) as f32 * 140.0;
+        text_anchor(&mut img, p, 18.0, x0 + 14.0, y0 + 20.0, label, *col, &look.semi(), "lm", true);
+        text_anchor(&mut img, p, 42.0, x0 + 14.0, y0 + 66.0, val, look.text, &look.bold(), "ls", true);
+    }
+    img
+}
+
+fn termometro(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut cv = Cv::new(look.bg);
+    let top = 84.0;
+    let bot = 340.0;
+    for (x, label, temp, load, col) in [
+        (150.0, &look.cpu_label, data.cpu_temp, Some(data.cpu_load), look.accent),
+        (330.0, &look.gpu_label, data.gpu_temp, data.gpu_load, look.accent2),
+    ] {
+        let frac = pct_temp(temp) as f32;
+        let tc = temp_color(temp, look);
+        cv.rrect(x - 22.0, top, 44.0, bot + 10.0 - top, 22.0, Rgb([255, 255, 255]), 22);
+        cv.rrect_outline(x - 22.0, top, 44.0, bot + 10.0 - top, 22.0, Rgb([255, 255, 255]), 90, 2.0);
+        cv.circle(x, bot + 38.0, 44.0, Rgb([255, 255, 255]), 22);
+        let lvl = bot - (bot - top - 16.0) * frac;
+        cv.rrect(x - 13.0, lvl, 26.0, bot + 20.0 - lvl, 13.0, tc, 255);
+        cv.circle(x, bot + 38.0, 35.0, tc, 255);
+        cv.line(x - 8.0, top + 18.0, x - 8.0, bot - 10.0, Rgb([255, 255, 255]), 70, 4.0);
+        for k in 0..8 {
+            let yy = bot - (bot - top - 16.0) * (k as f32 * 10.0) / 75.0;
+            cv.line(x + 28.0, yy, x + if k % 2 == 0 { 40.0 } else { 34.0 }, yy, Rgb([255, 255, 255]), 140, 2.0);
+        }
+        let _ = label;
+        let _ = load;
+        let _ = col;
+    }
+    let mut img = cv.finish();
+    header(&mut img, p, look, data);
+    for (x, label, temp, load, col) in [
+        (150.0, &look.cpu_label, data.cpu_temp, Some(data.cpu_load), look.accent),
+        (330.0, &look.gpu_label, data.gpu_temp, data.gpu_load, look.accent2),
+    ] {
+        for k in 0..8 {
+            let yy = bot - (bot - top - 16.0) * (k as f32 * 10.0) / 75.0;
+            if k % 2 == 0 {
+                let v = if look.unit == "F" { (20 + k as i32 * 10) as f32 * 9.0 / 5.0 + 32.0 } else { (20 + k as i32 * 10) as f32 };
+                text_anchor(&mut img, p, 16.0, x + 46.0, yy, &format!("{v:.0}"), look.muted, &look.semi(), "lm", true);
+            }
+        }
+        text_anchor(&mut img, p, 30.0, x, bot + 38.0, &temp_str(temp, look), Rgb([255, 255, 255]), &look.bold(), "mm", true);
+        text_anchor(&mut img, p, 26.0, x - 60.0, 66.0, label, col, &look.bold(), "lm", true);
+        text_anchor(&mut img, p, 22.0, x, 450.0, &format!("USE {}", pct_str(load)), look.muted, &look.semi(), "mm", true);
+    }
+    img
+}
+
+fn cronografo(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut cv = Cv::new(look.bg);
+    cv.circle(240.0, 240.0, 222.0, Rgb([14, 16, 22]), 255);
+    for i in 0..60 {
+        let a = (-90.0 + i as f32 * 6.0).to_radians();
+        let r1 = if i % 5 == 0 { 196.0 } else { 206.0 };
+        let c = if i % 5 == 0 { look.text } else { look.muted };
+        cv.line(240.0 + r1 * a.cos(), 240.0 + r1 * a.sin(), 240.0 + 214.0 * a.cos(), 240.0 + 214.0 * a.sin(), c, 230, if i % 5 == 0 { 3.0 } else { 1.0 });
+    }
+    for (sx, sy, load, temp, col) in [
+        (150.0, 250.0, Some(data.cpu_load), data.cpu_temp, look.accent),
+        (330.0, 250.0, data.gpu_load, data.gpu_temp, look.accent2),
+        (240.0, 350.0, Some(data.ram_load), None, Rgb([120, 230, 140])),
+    ] {
+        cv.arc(sx, sy, 52.0, 4.0, 135.0, 405.0, look.muted, look.muted, 90, false, false, 48);
+        let frac = if let Some(t) = temp { pct_temp(Some(t)) } else { pct_load(load) };
+        cv.arc(sx, sy, 52.0, 4.0, 135.0, 135.0 + 270.0 * frac as f32, col, col, 255, false, false, 48);
+        let ang = (135.0 + 270.0 * frac as f32).to_radians();
+        cv.line(sx - 8.0 * ang.cos(), sy - 8.0 * ang.sin(), sx + 44.0 * ang.cos(), sy + 44.0 * ang.sin(), col, 255, 3.0);
+    }
+    let sec = data.now.second() as f32 + data.now.nanosecond() as f32 / 1e9;
+    let mins = data.now.minute() as f32 + sec / 60.0;
+    let hrs = (data.now.hour() % 12) as f32 + mins / 60.0;
+    for (ang, len, w) in [((hrs * 30.0 - 90.0).to_radians(), 112.0, 10.0), ((mins * 6.0 - 90.0).to_radians(), 170.0, 6.0), ((sec * 6.0 - 90.0).to_radians(), 196.0, 2.0)] {
+        cv.line(240.0 - 16.0 * ang.cos(), 240.0 - 16.0 * ang.sin(), 240.0 + len * ang.cos(), 240.0 + len * ang.sin(), if w < 3.0 { look.accent } else { look.text }, 255, w);
+    }
+    cv.circle(240.0, 240.0, 9.0, look.accent, 255);
+    cv.circle(240.0, 240.0, 3.0, Rgb([20, 20, 24]), 255);
+    let mut img = cv.finish();
+    for (num, x, y) in [("12", 240.0, 70.0), ("3", 410.0, 240.0), ("9", 70.0, 240.0)] {
+        text_anchor(&mut img, p, 30.0, x, y, num, look.text, &look.bold(), "mm", true);
+    }
+    for (sx, sy, label, temp, load, col) in [
+        (150.0, 250.0, look.cpu_label.as_str(), data.cpu_temp, Some(data.cpu_load), look.accent),
+        (330.0, 250.0, look.gpu_label.as_str(), data.gpu_temp, data.gpu_load, look.accent2),
+        (240.0, 350.0, "RAM", None, Some(data.ram_load), Rgb([120, 230, 140])),
+    ] {
+        text_anchor(&mut img, p, 15.0, sx, sy - 18.0, label, col, &look.bold(), "mm", true);
+        let v = if let Some(t) = temp { temp_str(Some(t), look) } else { pct_str(load) };
+        text_anchor(&mut img, p, 17.0, sx, sy + 26.0, &v, look.text, &look.bold(), "mm", true);
+    }
+    let date = format!("{} {:02}", data.now.format("%a").to_string().to_uppercase(), data.now.day());
+    text_anchor(&mut img, p, 18.0, 240.0, 150.0, &date, look.accent, &look.bold(), "mm", true);
+    img
+}
+
+fn radar(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut cv = Cv::new(Rgb([0, 18, 14]));
+    let (cx, cy, r) = (240.0, 254.0, 196.0);
+    let green = look.accent;
+    for f in [r / 3.0, 2.0 * r / 3.0, r] {
+        cv.arc(cx, cy, f, 2.0, 0.0, 360.0, green, green, 90, false, false, 96);
+    }
+    cv.line(cx - r, cy, cx + r, cy, green, 60, 1.0);
+    cv.line(cx, cy - r, cx, cy + r, green, 60, 1.0);
+    let sweep = ((data.now.timestamp_millis() as f64 / 1000.0) * 90.0 % 360.0) as f32;
+    for k in 0..18 {
+        let a1 = sweep - k as f32 * 3.0;
+        let alpha = (110.0 * (1.0 - k as f32 / 18.0).powi(2)) as u8;
+        cv.pie(cx, cy, r, a1 - 3.0, a1, green, alpha);
+    }
+    let a = sweep.to_radians();
+    cv.line(cx, cy, cx + r * a.cos(), cy + r * a.sin(), green, 255, 3.0);
+    let pts: [(&str, Option<f64>, Option<u32>, f32); 6] = [
+        (look.cpu_label.as_str(), Some(data.cpu_load), None, 200.0),
+        (look.gpu_label.as_str(), data.gpu_load, None, 300.0),
+        ("RAM", Some(data.ram_load), None, 60.0),
+        ("VRAM", data.vram_used.zip(data.vram_total).map(|(u, t)| if t > 0.0 { u / t * 100.0 } else { 0.0 }), None, 130.0),
+        (look.cpu_label.as_str(), None, data.cpu_temp, 250.0),
+        (look.gpu_label.as_str(), None, data.gpu_temp, 20.0),
+    ];
+    for (label, load, temp, ang) in pts {
+        let frac = if let Some(t) = temp { pct_temp(Some(t)) } else { pct_load(load) };
+        let rr = r * frac.max(0.05) as f32 * 0.92;
+        let (px, py) = (cx + rr * ang.to_radians().cos(), cy + rr * ang.to_radians().sin());
+        let since = (sweep - ang).rem_euclid(360.0);
+        let glow = (1.0 - since / 300.0).max(0.3);
+        let col = mix(Rgb([0, 0, 0]), if since < 20.0 { Rgb([255, 255, 255]) } else { green }, glow);
+        cv.circle(px, py, 6.0, col, 255);
+    }
+    let mut img = cv.finish();
+    header(&mut img, p, look, data);
+    for (label, load, temp, ang) in pts {
+        let frac = if let Some(t) = temp { pct_temp(Some(t)) } else { pct_load(load) };
+        let rr = r * frac.max(0.05) as f32 * 0.92;
+        let (px, py) = (cx + rr * ang.to_radians().cos(), cy + rr * ang.to_radians().sin());
+        let val = if let Some(t) = temp { temp_str(Some(t), look) } else { pct_str(load) };
+        text_anchor(&mut img, p, 16.0, px + 10.0, py - 12.0, &format!("{label} {val}"), green, &look.bold(), "lm", true);
+    }
+    img
+}
+
+fn vidro(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut cv = Cv::new(Rgb([10, 10, 18]));
+    cv.circle(60.0, 120.0, 190.0, look.accent, 220);
+    cv.circle(420.0, 380.0, 170.0, look.accent2, 220);
+    cv.circle(300.0, 20.0, 130.0, mix(look.accent, look.accent2, 0.5), 180);
+    let img = cv.finish();
+    let blurred = blur(&img, 50);
+    let mut cv = Cv::from_rgb(&blurred);
+    let boxes = [(16.0, 60.0, 232.0, 290.0), (248.0, 60.0, 464.0, 290.0), (16.0, 306.0, 464.0, 464.0)];
+    for (x0, y0, x1, y1) in boxes {
+        cv.rrect(x0, y0, x1 - x0, y1 - y0, 22.0, Rgb([255, 255, 255]), 18);
+        cv.rrect_outline(x0, y0, x1 - x0, y1 - y0, 22.0, Rgb([255, 255, 255]), 90, 2.0);
+    }
+    for (x0, y0, x1, _y1) in boxes.iter().take(2) {
+        cv.bar(x0 + 24.0, y0 + 200.0, x1 - 24.0, y0 + 208.0, if *x0 < 100.0 { data.cpu_load / 100.0 } else { data.gpu_load.unwrap_or(0.0) / 100.0 }, Rgb([255, 255, 255]), Rgb([255, 255, 255]));
+    }
+    let mut img = cv.finish();
+    let white = Rgb([255, 255, 255]);
+    text_anchor(&mut img, p, 24.0, 28.0, 24.0, &look.title.to_uppercase(), white, &look.bold(), "lm", true);
+    text_anchor(&mut img, p, 24.0, (W - 28) as f32, 24.0, &data.clock, white, &look.bold(), "rm", true);
+    for (i, (x0, y0, x1, _y1)) in boxes.iter().take(2).enumerate() {
+        let (label, temp, load) = if i == 0 { (&look.cpu_label, data.cpu_temp, Some(data.cpu_load)) } else { (&look.gpu_label, data.gpu_temp, data.gpu_load) };
+        text_anchor(&mut img, p, 26.0, x0 + 20.0, y0 + 30.0, label, white, &look.bold(), "lm", true);
+        text_anchor(&mut img, p, 84.0, (x0 + x1) / 2.0, y0 + 140.0, &temp_str(temp, look), white, &look.bold(), "ms", true);
+        text_anchor(&mut img, p, 22.0, (x0 + x1) / 2.0, y0 + 178.0, &format!("USE {}", pct_str(load)), Rgb([235, 235, 245]), &look.semi(), "mm", true);
+    }
+    let (x0, y0, x1, _y1) = boxes[2];
+    for (i, (label, val, frac)) in [
+        ("RAM", pct_str(Some(data.ram_load)), data.ram_load / 100.0),
+        ("VRAM", match (data.vram_used, data.vram_total) { (Some(u), Some(t)) => format!("{u:.1} / {t:.0}"), _ => "--".into() }, data.vram_used.zip(data.vram_total).map(|(u, t)| if t > 0.0 { u / t } else { 0.0 }).unwrap_or(0.0)),
+        ("NET", rate_str(data.net_down), (data.net_down * 10.0) / 100.0),
+    ].iter().enumerate() {
+        let cxx = x0 + (x1 - x0) * (i as f32 + 0.5) / 3.0;
+        text_anchor(&mut img, p, 20.0, cxx, y0 + 40.0, label, Rgb([235, 235, 245]), &look.bold(), "mm", true);
+        text_anchor(&mut img, p, 40.0, cxx, y0 + 112.0, val, white, &look.bold(), "ms", true);
+        let mut cv2 = Cv::from_rgb(&img);
+        cv2.bar(cxx - 52.0, y0 + 124.0, cxx + 52.0, y0 + 130.0, *frac, white, white);
+        img = cv2.finish();
+    }
+    img
+}
+
+fn rpg(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut small = RgbImage::new(160, 160);
+    fill_img_rect(&mut small, 0, 0, 160, 160, Rgb([24, 32, 120]));
+    fill_img_rect(&mut small, 3, 3, 154, 154, Rgb([248, 248, 248]));
+    fill_img_rect(&mut small, 6, 6, 148, 148, Rgb([24, 32, 120]));
+    fill_img_rect(&mut small, 6, 6, 148, 1, Rgb([150, 150, 200]));
+    let mono = look.mono();
+    p.text(&mut small, 13.0, 12, 8, "STATUS", Rgb([255, 220, 80]), &mono, Some(true), None, None);
+    text_anchor(&mut small, p, 11.0, 148.0, 12.0, &data.now.format("%H:%M").to_string(), Rgb([248, 248, 248]), &mono, "ra", false);
+    let rows = [
+        (look.cpu_label.as_str(), data.cpu_temp, Some(data.cpu_load)),
+        (look.gpu_label.as_str(), data.gpu_temp, data.gpu_load),
+        ("RAM", None, Some(data.ram_load)),
+        ("VRAM", None, data.vram_used.zip(data.vram_total).map(|(u, t)| if t > 0.0 { u / t * 100.0 } else { 0.0 })),
+    ];
+    for (i, (label, temp, load)) in rows.iter().enumerate() {
+        let y = 34 + i as i32 * 29;
+        let frac = if let Some(t) = temp { pct_temp(Some(*t)) } else { pct_load(*load) };
+        let hp = 1.0 - frac;
+        let col = if hp > 0.5 { Rgb([80, 220, 80]) } else if hp > 0.2 { Rgb([240, 200, 40]) } else { Rgb([230, 50, 40]) };
+        p.text(&mut small, 11.0, 12, y, &label[..label.len().min(4)].to_uppercase(), Rgb([248, 248, 248]), &mono, Some(true), None, None);
+        let right = if let Some(t) = temp { format!("{} {:.0}/100", temp_str(Some(*t), look), frac * 100.0) } else { format!("{:.0}/100", frac * 100.0) };
+        text_anchor(&mut small, p, 11.0, 148.0, y as f32 + 4.0, &right, Rgb([248, 248, 248]), &mono, "ra", false);
+        fill_img_rect(&mut small, 12, y + 14, 136, 5, Rgb([10, 10, 40]));
+        fill_img_rect(&mut small, 12, y + 14, 136, 1, Rgb([248, 248, 248]));
+        let w = ((136.0 * hp) as i32).max(0);
+        if w > 0 {
+            fill_img_rect(&mut small, 13, y + 15, w - 1, 3, col);
+        }
+    }
+    image::imageops::resize(&small, W as u32, H as u32, image::imageops::FilterType::Nearest)
+}
+
+fn fill_img_rect(img: &mut RgbImage, x: i32, y: i32, w: i32, h: i32, c: Rgb<u8>) {
+    for yy in y..y + h {
+        for xx in x..x + w {
+            if xx >= 0 && yy >= 0 && (xx as u32) < img.width() && (yy as u32) < img.height() {
+                img.put_pixel(xx as u32, yy as u32, c);
+            }
+        }
+    }
+}
+
+fn barras(look: &Look, data: &Data, p: &Painter) -> RgbImage {
+    let mut cv = Cv::new(look.bg);
+    let items = [
+        (look.cpu_label.clone(), data.cpu_load / 100.0, data.cpu_temp, look.accent),
+        (look.gpu_label.clone(), data.gpu_load.unwrap_or(0.0) / 100.0, data.gpu_temp, look.accent2),
+        ("RAM".into(), data.ram_load / 100.0, None, Rgb([120, 230, 140])),
+        ("VRAM".into(), data.vram_used.zip(data.vram_total).map(|(u, t)| if t > 0.0 { u / t } else { 0.0 }).unwrap_or(0.0), None, Rgb([255, 190, 60])),
+    ];
+    let (bw, gap, top, bottom) = (84.0, 28.0, 120.0, 400.0);
+    let x0 = (W as f32 - (4.0 * bw + 3.0 * gap)) / 2.0;
+    for (i, (_label, frac, _temp, col)) in items.iter().enumerate() {
+        let x = x0 + i as f32 * (bw + gap);
+        cv.rrect(x, top, bw, bottom - top, 14.0, look.muted, 35);
+        let h = (bottom - top) * frac.clamp(0.02, 1.0) as f32;
+        let steps = 18;
+        for s in 0..steps {
+            let y1 = bottom - h * s as f32 / steps as f32;
+            let y0 = bottom - h * (s + 1) as f32 / steps as f32;
+            let cc = mix(*col, Rgb([255, 255, 255]), (s as f32 / steps as f32) * 0.35);
+            cv.rect(x, y0, bw, y1 - y0 + 1.0, cc, 235);
+        }
+    }
+    let mut img = cv.finish();
+    header(&mut img, p, look, data);
+    for (i, (label, frac, temp, col)) in items.iter().enumerate() {
+        let x = x0 + i as f32 * (bw + gap);
+        text_anchor(&mut img, p, 26.0, x + bw / 2.0, top - 22.0, &format!("{:.0}%", frac * 100.0), look.text, &look.bold(), "mm", true);
+        text_anchor(&mut img, p, 22.0, x + bw / 2.0, bottom + 26.0, label, *col, &look.bold(), "mm", true);
+        if let Some(t) = temp {
+            text_anchor(&mut img, p, 26.0, x + bw / 2.0, bottom + 56.0, &temp_str(Some(*t), look), temp_color(Some(*t), look), &look.bold(), "mm", true);
+        }
+    }
+    img
+}
+
+pub fn animated(name: &str) -> bool {
+    matches!(name, "radar" | "cronografo" | "anel_unico")
+}
+
 pub fn render(name: &str, look: &Look, data: &Data, p: &Painter) -> Option<RgbImage> {
     Some(match name {
         "neon" => neon(look, data, p),
@@ -916,6 +1361,17 @@ pub fn render(name: &str, look: &Look, data: &Data, p: &Painter) -> Option<RgbIm
         "terminal" => terminal(look, data, p),
         "hud" => hud(look, data, p),
         "led" => led(look, data, p),
+        "velocimetro" => velocimetro(look, data, p),
+        "relogio" => relogio(look, data, p),
+        "anel_unico" => anel_unico(look, data, p),
+        "lista" => lista(look, data, p),
+        "cartoes" => cartoes(look, data, p),
+        "termometro" => termometro(look, data, p),
+        "cronografo" => cronografo(look, data, p),
+        "radar" => radar(look, data, p),
+        "vidro" => vidro(look, data, p),
+        "rpg" => rpg(look, data, p),
+        "barras" => barras(look, data, p),
         _ => return None,
     })
 }

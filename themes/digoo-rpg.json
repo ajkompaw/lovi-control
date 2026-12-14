@@ -1,0 +1,15 @@
+{
+  "bg": "#182078",
+  "renderer": "rpg",
+  "accent": "#00E5FF",
+  "accent2": "#FF2E88",
+  "muted_color": "#8A93A6",
+  "text_color": "#FFFFFF",
+  "unit": "C",
+  "title": "DIGOO",
+  "show_title": true,
+  "cpu_label": "CPU",
+  "gpu_label": "GPU",
+  "clock_24h": true,
+  "widgets": []
+}

@@ -56,7 +56,7 @@ No vendor software, no Electron, no background bloat: a small Rust daemon speaks
 
 <p align="center">
   <img src="docs/digoo-themes.png" width="860" alt="Digoo-style themes ported to native Rust"><br>
-  <em>Digoo-style themes rendered by the native procedural engine — tiny-skia paths, gradient arcs, filled sparklines and real glow: Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD, LED. Same palette, English labels.</em>
+  <em>Digoo-style themes rendered by the native procedural engine — tiny-skia paths, gradient arcs, filled sparklines, real glow, needles, radar sweep and frosted glass. 20 system themes, same palette, English labels.</em>
 </p>
 
 ## Why
@@ -78,7 +78,7 @@ The overlay column is a 20 fps clip behind a 7-widget theme (cover art, spectrum
 - **Dashboards** — CPU/GPU/RAM/disk/uptime widgets, animated bars and rings, sparklines, clocks, text, images.
 - **Theme designer** — drag/resize/select widgets on a 480×480 canvas, per-part colours, gradients, opacity (hex + alpha), installed system fonts with bold/italic/underline, z-order, named theme save/load with a live thumbnail grid.
 - **Built-in themes** — `paper` (light), `midnight`, `neon`, `minimal`; anything you save joins them.
-- **Digoo-style themes** — a native-Rust port of the Digoo LCD Studio palettes (`digoo-*`) drawn by a procedural engine (tiny-skia paths, gradient arcs, filled sparklines, glow text), with the original accent colours, bundled OFL fonts (Rajdhani, Share Tech Mono, Orbitron, Exo 2) and English labels. Batch 1 covers Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD and LED; later batches add the gauge/thermometer/radar/vinyl widgets and the music themes.
+- **Digoo-style themes** — a native-Rust port of the Digoo LCD Studio palettes (`digoo-*`) drawn by a procedural engine (tiny-skia paths, gradient arcs, filled sparklines, glow text), with the original accent colours, bundled OFL fonts (Rajdhani, Share Tech Mono, Orbitron, Exo 2) and English labels. Batch 1 covers Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD and LED; batch 2 adds Velocity, Clock, Single Ring, Sensor List, Cards, Thermometers, Chronograph, Radar, Frosted Glass, RPG 8-bit and Vertical Bars. The music themes follow.
 - **Cover-art palette** — a *Tint accents from cover art* switch retints the theme's saturated colours (gradients included) to the current cover's hue, with a live swatch; any colour field can also be pinned to the exact art colour with its `album` chip.
 - **Panel tab** — link health, firmware, model and UID, brightness, orientation override, burn-in guard (pixel shift, idle dim, night off), built-in test patterns (colour bars, ramp, gamma steps, grid, solid fields) and a recent link-event log.
 - **Video / image overlays** — play an MKV/MP4 clip behind your widgets, or use a still image, with crop.

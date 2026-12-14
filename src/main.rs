@@ -3449,7 +3449,12 @@ fn main() -> Result<()> {
                         } else {
                             cfg.clone()
                         };
-                        let animated = cfg_now.widgets.iter().any(|w| w.kind == "spectrum");
+                        let animated = cfg_now.widgets.iter().any(|w| w.kind == "spectrum")
+                            || cfg_now
+                                .renderer
+                                .as_deref()
+                                .map(themes::animated)
+                                .unwrap_or(false);
                         let bands_now = spec.snapshot();
                         let cfg_r: &Config = match (cfg_now.palette.as_deref() == Some("album"), np.accent) {
                             (true, Some(acc)) => {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2 — Digoo themes, batch 2
+
+- **Eleven more system themes, procedural**: Velocity (gauge with ticks, hot zone and needle), Clock (glowing time, 60 ticks, seconds ring), Single Ring (CPU/GPU alternates every 6 s), Sensor List, Graph Cards, Thermometers, Chronograph (hands, subdials, needles), Radar (sweeping beam with fading trail and blips), Frosted Glass (blurred gradient + translucent cards), RPG 8-bit (160 px pixel art upscaled nearest) and Vertical Bars.
+- **Engine additions**: filled pie slices, polygon needles/hands, clock faces, gradient bar segments, glass blur, sensor rows and pixel-art scaling.
+- **Animation rate**: `radar`, `cronografo` and `anel_unico` render at 10 fps; all other procedural themes stay at 1 fps.
+- **CPU (12-thread)**: list 0.41 %, radar 0.79 %, glass 0.26 %, chronograph 0.57 %.
+- All 20 themes have previews (`themes/previews/`) shown in the Themes grid and LCD tab, and the README gallery is updated.
+
 ## 0.6.1 — Digoo themes redrawn properly
 
 - **Batch 1 rebuilt as a procedural Rust renderer** instead of widget approximations. `tiny-skia` paths with anti-aliasing, round-capped gradient arcs, filled sparklines, exact panel outlines, scanlines, angled HUD polygons and **real glow text** (per-text layer, box blur, additive), at the original Digoo coordinates and colours. The Python project remains reference only.
