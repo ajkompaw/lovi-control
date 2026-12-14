@@ -1,114 +1,15 @@
 {
   "bg": "#060404",
-  "scrim": 0.0,
-  "widgets": [
-    {
-      "type": "text",
-      "x": 30,
-      "y": 74,
-      "w": 120,
-      "h": 34,
-      "size": 28,
-      "text": "CPU",
-      "color": "#FF3C28",
-      "font": "assets/fonts/Rajdhani-SemiBold.ttf",
-      "bold": true
-    },
-    {
-      "type": "metric",
-      "x": 30,
-      "y": 108,
-      "w": 120,
-      "h": 28,
-      "size": 26,
-      "metric": "cpu_load",
-      "color": "#C8C8C8",
-      "font": "assets/fonts/Rajdhani-Bold.ttf",
-      "bold": true
-    },
-    {
-      "type": "metric",
-      "x": 190,
-      "y": 70,
-      "w": 240,
-      "h": 160,
-      "size": 130,
-      "metric": "cpu_temp_deg",
-      "color": "#FF3C28",
-      "font": "assets/fonts/Rajdhani-Bold.ttf",
-      "bold": true
-    },
-    {
-      "type": "text",
-      "x": 368,
-      "y": 110,
-      "w": 40,
-      "h": 34,
-      "size": 30,
-      "text": "C",
-      "color": "#FF3C28",
-      "font": "assets/fonts/Rajdhani-SemiBold.ttf",
-      "bold": true
-    },
-    {
-      "type": "text",
-      "x": 30,
-      "y": 274,
-      "w": 120,
-      "h": 34,
-      "size": 28,
-      "text": "GPU",
-      "color": "#3CDCFF",
-      "font": "assets/fonts/Rajdhani-SemiBold.ttf",
-      "bold": true
-    },
-    {
-      "type": "metric",
-      "x": 30,
-      "y": 308,
-      "w": 120,
-      "h": 28,
-      "size": 26,
-      "metric": "gpu_load",
-      "color": "#C8C8C8",
-      "font": "assets/fonts/Rajdhani-Bold.ttf",
-      "bold": true
-    },
-    {
-      "type": "metric",
-      "x": 190,
-      "y": 270,
-      "w": 240,
-      "h": 160,
-      "size": 130,
-      "metric": "gpu_temp_deg",
-      "color": "#3CDCFF",
-      "font": "assets/fonts/Rajdhani-Bold.ttf",
-      "bold": true
-    },
-    {
-      "type": "text",
-      "x": 368,
-      "y": 310,
-      "w": 40,
-      "h": 34,
-      "size": 30,
-      "text": "C",
-      "color": "#3CDCFF",
-      "font": "assets/fonts/Rajdhani-SemiBold.ttf",
-      "bold": true
-    },
-    {
-      "type": "clock",
-      "x": 150,
-      "y": 442,
-      "w": 180,
-      "h": 30,
-      "size": 30,
-      "format": "%H:%M",
-      "color": "#FFAA3C",
-      "font": "assets/fonts/Rajdhani-Bold.ttf",
-      "bold": true
-    }
-  ]
+  "renderer": "led",
+  "accent": "#00E5FF",
+  "accent2": "#FF2E88",
+  "muted_color": "#8A93A6",
+  "text_color": "#FFFFFF",
+  "unit": "C",
+  "title": "DIGOO",
+  "show_title": true,
+  "cpu_label": "CPU",
+  "gpu_label": "GPU",
+  "clock_24h": true,
+  "widgets": []
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1 — Digoo themes redrawn properly
+
+- **Batch 1 rebuilt as a procedural Rust renderer** instead of widget approximations. `tiny-skia` paths with anti-aliasing, round-capped gradient arcs, filled sparklines, exact panel outlines, scanlines, angled HUD polygons and **real glow text** (per-text layer, box blur, additive), at the original Digoo coordinates and colours. The Python project remains reference only.
+- Same nine themes: Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD, LED — now with English labels and configurable `accent`, `accent2`, `muted_color`, `text_color`, `bg`, `title`, `cpu_label`, `gpu_label`, `unit`, `clock_24h` in the theme JSON.
+- Themes grid and LCD tab show the rendered preview (`themes/previews/*.png`); previews ship with the release.
+- CPU measured: `digoo-rings` 0.51 %, `digoo-neon` 0.06 % of a 12-thread machine (1 fps static dashboard).
+- Still queued: the style editor for procedural themes, the remaining gauge/thermometer/radar/vinyl widgets and the 14 music themes.
+
 ## 0.6.0 — Digoo themes, batch 1
 
 - **Nine Digoo LCD Studio themes ported to native Rust** (the Python project is reference only — nothing from it runs): Neon, Grade, Graphs, Rings, Minimal, Compact, Terminal, HUD and LED. Same accent palette (`#00E5FF` / `#FF2E88` / `#8A93A6` / `#FFFFFF`, per-theme backgrounds), English labels, all widgets editable in the Designer.

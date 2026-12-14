@@ -13,6 +13,7 @@ mod lyrics;
 mod panel;
 mod weather;
 mod romanize;
+mod themes;
 
 use ab_glyph::{FontArc, PxScale};
 use anyhow::{anyhow, Context, Result};
@@ -56,7 +57,7 @@ fn log_line(msg: &str) {
 
 /* ------------------------------- themes -------------------------------- */
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, Default)]
 struct Config {
     #[serde(default)]
     bg: Option<String>,
@@ -66,6 +67,30 @@ struct Config {
     palette: Option<String>,
     #[serde(default)]
     widgets: Vec<Widget>,
+    #[serde(default)]
+    renderer: Option<String>,
+    #[serde(default)]
+    accent: Option<String>,
+    #[serde(default)]
+    accent2: Option<String>,
+    #[serde(default)]
+    muted_color: Option<String>,
+    #[serde(default)]
+    text_color: Option<String>,
+    #[serde(default)]
+    bg2: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    show_title: Option<bool>,
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default)]
+    cpu_label: Option<String>,
+    #[serde(default)]
+    gpu_label: Option<String>,
+    #[serde(default)]
+    clock_24h: Option<bool>,
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -124,6 +149,7 @@ fn metric_label(m: &str) -> &'static str {
         "cpu" => "CPU",
         "cpu_load" => "CPU",
         "cpu_temp" | "cpu_temp_deg" => "CPU TEMP",
+        "cpu_clock" => "CPU CLOCK",
         "gpu" => "GPU",
         "gpu_load" => "GPU",
         "gpu_temp" | "gpu_temp_deg" => "GPU TEMP",
@@ -499,6 +525,7 @@ struct Stats {
     mem_total: f64,
     disk_free: f64,
     disk_total: f64,
+    cpu_clock: f64,
     uptime_s: u64,
     gpu_power: Option<u32>,
     gpu_fan: Option<u32>,
@@ -586,6 +613,8 @@ impl Sensors {
             }
         }
         st.cores = self.sys.cpus().iter().map(|c| c.cpu_usage()).collect();
+        let n = self.sys.cpus().len().max(1) as f64;
+        st.cpu_clock = self.sys.cpus().iter().map(|c| c.frequency() as f64).sum::<f64>() / n / 1000.0;
         self.nets.refresh(true);
         let (mut rx, mut tx) = (0u64, 0u64);
         for (_n, d) in self.nets.iter() {
@@ -626,6 +655,7 @@ fn metric(st: &Stats, name: &str) -> (String, f64) {
             Some(t) => (format!("{t}\u{00b0}"), t as f64),
             None => ("--".into(), 0.0),
         },
+        "cpu_clock" => (format!("{:.2} GHz", st.cpu_clock), (st.cpu_clock / 5.8 * 100.0).clamp(0.0, 100.0)),
         "gpu" => match st.gpu {
             Some(g) => (format!("{g} %"), g as f64),
             None => ("--".into(), 0.0),
@@ -1754,6 +1784,14 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
 }
 
 fn widgets_only(img: &mut RgbImage, cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) {
+    if let Some(name) = &cfg.renderer {
+        let look = themes::Look::from_config(cfg);
+        let data = themes::Data::from_stats(st, hist);
+        if let Some(theme) = themes::render(name, &look, &data, p) {
+            *img = theme;
+            return;
+        }
+    }
     for (idx, w) in cfg.widgets.iter().enumerate() {
         let a = (w.opacity.unwrap_or(1.0) * color_alpha(&w.color)).clamp(0.0, 1.0);
         if a >= 0.99 {
@@ -1905,6 +1943,13 @@ fn render(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCac
 
 /// Like `render`, but `cfg` is already album-tinted (used by hot loops).
 fn render_raw(cfg: &Config, st: &Stats, hist: &Hist, p: &Painter, cache: &mut ImgCache, anim: &mut Anim, np: &NowPlaying, wx: Option<&weather::Wx>, fx: &FpsView, sx: &[f32], ly: &LyrState) -> RgbImage {
+    if let Some(name) = &cfg.renderer {
+        let look = themes::Look::from_config(cfg);
+        let data = themes::Data::from_stats(st, hist);
+        if let Some(img) = themes::render(name, &look, &data, p) {
+            return img;
+        }
+    }
     let mut img = match cfg.bg.as_deref() {
         Some(s) if !s.starts_with('#') => image::open(s)
             .ok()
@@ -2485,6 +2530,41 @@ fn main() -> Result<()> {
             log_line(&format!("info: {info}"));
             println!("{info}");
         }
+        "--render-theme" => {
+            let theme = args.get(1).ok_or_else(|| anyhow!("--render-theme <theme> <out.png>"))?;
+            let out = args.get(2).ok_or_else(|| anyhow!("--render-theme <theme> <out.png>"))?;
+            let cfg = load_config(Path::new(theme))?;
+            let p = Painter::new()?;
+            let st = Stats {
+                cpu: 37.0,
+                cpu_temp: Some(52),
+                gpu: Some(21),
+                gpu_temp: Some(44),
+                mem_used: 18.4,
+                mem_total: 48.0,
+                disk_free: 66.0,
+                disk_total: 171.0,
+                uptime_s: 7200,
+                cpu_clock: 5.12,
+                gpu_power: Some(186),
+                net_down: 4.2,
+                ..Default::default()
+            };
+            let mut hist = Hist::new();
+            for (key, base, amp) in [("cpu", 35.0, 22.0), ("gpu", 40.0, 25.0), ("cpu_temp", 52.0, 3.0), ("gpu_temp", 44.0, 2.5)] {
+                let mut q: VecDeque<f64> = VecDeque::new();
+                for i in 0..90 {
+                    q.push_back(base + amp * ((i as f64) * 0.21).sin());
+                }
+                hist.insert(key.to_string(), q);
+            }
+            let data = themes::Data::from_stats(&st, &hist);
+            let name = cfg.renderer.clone().unwrap_or_default();
+            let img = themes::render(&name, &themes::Look::from_config(&cfg), &data, &p)
+                .ok_or_else(|| anyhow!("unknown theme renderer: {name}"))?;
+            img.save(out)?;
+            println!("wrote {out}");
+        }
         "--render" => {
             let theme = args.get(1).ok_or_else(|| anyhow!("--render <theme> <out.png>"))?;
             let out = args.get(2).ok_or_else(|| anyhow!("--render <theme> <out.png>"))?;
@@ -2563,7 +2643,7 @@ fn main() -> Result<()> {
             let info = link.info()?;
             let ver = info.get("version").and_then(|v| v.as_str()).unwrap_or("?");
             link.wrapped = ver.parse::<f64>().map(|v| v > 2.8).unwrap_or(false);
-            let cfg = load_config(&theme_path).unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![], palette: None });
+            let cfg = load_config(&theme_path).unwrap_or(Config { bg: Some("#0A0E14".into()), ..Default::default() });
             let mut bcache = ImgCache::new();
             let simple = render(&cfg, &Stats { cpu: 12.0, gpu: Some(3), gpu_temp: Some(39), mem_used: 8.0, mem_total: 48.0, disk_free: 66.0, disk_total: 171.0, uptime_s: 7200, ..Default::default() }, &Hist::new(), &p, &mut bcache, &mut Anim::new(), &NowPlaying::default(), None, &FpsView::default(), &[0.0f32; audio::BANDS], &LyrState::default());
             let mut complex = RgbImage::new(W, H);
@@ -2628,7 +2708,7 @@ fn main() -> Result<()> {
             let _ = poll_command(&cmd_path, &mut stamp, &mut cmd);
             let mut theme_path = resolve_theme(cmd.theme.as_ref());
             let mut cfg = load_config(&theme_path)
-                .unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![], palette: None });
+                .unwrap_or(Config { bg: Some("#0A0E14".into()), ..Default::default() });
             let mut theme_stamp_now = theme_stamp(&theme_path);
             let mut img_cache: Option<(String, Option<Crop>, Vec<u8>)> = None;
             let mut vid_cache: Option<(String, Option<Crop>, u32, Vec<PathBuf>)> = None;
@@ -2832,7 +2912,7 @@ fn main() -> Result<()> {
                         let path = cmd.path.clone().unwrap_or_default();
                         let theme_here = resolve_theme(cmd.theme.as_ref());
                         let ocfg = load_config(&theme_here)
-                            .unwrap_or(Config { bg: Some("#0A0E14".into()), scrim: None, widgets: vec![], palette: None });
+                            .unwrap_or(Config { bg: Some("#0A0E14".into()), ..Default::default() });
                         let mut tint_memo: Option<(Option<Rgb<u8>>, Config)> = None;
                         let is_video = cmd.video.unwrap_or(false);
                         if is_video {
@@ -3364,6 +3444,7 @@ fn main() -> Result<()> {
                                     Widget { kind: "clock".into(), x: 56, y: 150, w: 368, h: 120, size: 96.0, color: Some("#E9ECEF".into()), ..Default::default() },
                                     Widget { kind: "date".into(), x: 60, y: 282, w: 368, h: 30, size: 16.0, color: Some("#8B98A8".into()), ..Default::default() },
                                 ],
+                                ..Default::default()
                             }
                         } else {
                             cfg.clone()

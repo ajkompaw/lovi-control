@@ -1084,7 +1084,36 @@ impl App {
             match self.lcd_mode {
                 0 => {
                     painter.rect_filled(rect, 0.0, c32(&self.lcd_bg, egui::Color32::from_rgb(10, 14, 20)));
-                    paint_widgets(&painter, rect, &self.lcd_widgets, if self.designer.album { self.designer.np_accent } else { None }, &self.designer.stats, &self.designer.hist, &self.designer.np, &self.designer.wx, &self.designer.fpsv, &self.designer.specv, &self.designer.lyrv);
+                    let preview = app_dir()
+                        .join("themes")
+                        .join("previews")
+                        .join(format!("{}.png", self.lcd_theme));
+                    if preview.exists() {
+                        let key = format!("theme-preview:{}", self.lcd_theme);
+                        if !self.designer.img_tex.contains_key(&key) {
+                            if let Ok(img) = image::open(&preview) {
+                                let rgb = img.to_rgb8();
+                                let ci = egui::ColorImage::from_rgb(
+                                    [rgb.width() as usize, rgb.height() as usize],
+                                    rgb.as_raw(),
+                                );
+                                self.designer.img_tex.insert(
+                                    key.clone(),
+                                    ctx.load_texture(&key, ci, egui::TextureOptions::LINEAR),
+                                );
+                            }
+                        }
+                        if let Some(tex) = self.designer.img_tex.get(&key) {
+                            painter.image(
+                                tex.id(),
+                                rect,
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                egui::Color32::WHITE,
+                            );
+                        }
+                    } else {
+                        paint_widgets(&painter, rect, &self.lcd_widgets, if self.designer.album { self.designer.np_accent } else { None }, &self.designer.stats, &self.designer.hist, &self.designer.np, &self.designer.wx, &self.designer.fpsv, &self.designer.specv, &self.designer.lyrv);
+                    }
                 }
                 _ => {
                     let texture = if self.lcd_mode == 2 { self.live_tex.as_ref() } else { self.tex.as_ref() };
@@ -2476,7 +2505,41 @@ impl Designer {
                         {
                             let p = ui.painter_at(rect);
                             p.rect_filled(rect, 8.0, egui::Color32::from_rgb(10, 12, 14));
-                            if let Some((bg, _scrim, ws, pal)) = cache.get(&name) {
+                            let preview = app_dir()
+                                .join("themes")
+                                .join("previews")
+                                .join(format!("{name}.png"));
+                            if preview.exists() {
+                                let key = format!("theme-preview:{name}");
+                                if !self.img_tex.contains_key(&key) {
+                                    if let Ok(img) = image::open(&preview) {
+                                        let rgb = img.to_rgb8();
+                                        let ci = egui::ColorImage::from_rgb(
+                                            [rgb.width() as usize, rgb.height() as usize],
+                                            rgb.as_raw(),
+                                        );
+                                        self.img_tex.insert(
+                                            key.clone(),
+                                            ui.ctx().load_texture(
+                                                &key,
+                                                ci,
+                                                egui::TextureOptions::LINEAR,
+                                            ),
+                                        );
+                                    }
+                                }
+                                if let Some(tex) = self.img_tex.get(&key) {
+                                    p.image(
+                                        tex.id(),
+                                        rect.shrink(1.0),
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(0.0, 0.0),
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                        egui::Color32::WHITE,
+                                    );
+                                }
+                            } else if let Some((bg, _scrim, ws, pal)) = cache.get(&name) {
                                 p.rect_filled(
                                     rect.shrink(1.0),
                                     8.0,
