@@ -2239,6 +2239,10 @@ impl Designer {
     }
 
     fn save(&mut self) {
+        if self.renderer.is_some() {
+            self.status = "Procedural theme: its JSON is the source of truth".into();
+            return;
+        }
         let name = if self.theme_name.trim().is_empty() { "custom" } else { self.theme_name.trim() };
         let v = serde_json::json!({ "bg": "#000000", "scrim": self.scrim, "palette": if self.album { Some("album") } else { None }, "widgets": self.widgets });
         let dir = app_dir().join("themes");
@@ -2253,13 +2257,15 @@ impl Designer {
     }
 
     fn apply(&mut self, path: Option<&Path>, crop: Option<Crop>, is_video: bool, fps: u32) {
-        self.save();
         let theme_file = app_dir()
             .join("themes")
             .join(format!("{}.json", self.theme_name));
         let is_proc = std::fs::read_to_string(&theme_file)
             .map(|t| t.contains("\"renderer\""))
             .unwrap_or(false);
+        if !is_proc {
+            self.save();
+        }
         let mut v = if is_proc {
             serde_json::json!({
                 "mode": "dashboard",
