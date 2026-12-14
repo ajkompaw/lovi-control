@@ -18,6 +18,10 @@ pub struct Elem {
     pub hidden: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dx: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dy: Option<f32>,
 }
 
 impl Elem {
@@ -28,6 +32,8 @@ impl Elem {
             && self.size.is_none()
             && self.hidden.is_none()
             && self.text.is_none()
+            && self.dx.is_none()
+            && self.dy.is_none()
     }
 }
 
@@ -70,6 +76,16 @@ impl Style {
     }
     pub fn text(&self, id: &str) -> Option<&str> {
         self.map.get(id).and_then(|e| e.text.as_deref())
+    }
+    /// Pixel offset for an element, in 480x480 space.
+    pub fn offset(&self, id: &str) -> (f32, f32) {
+        match self.map.get(id) {
+            Some(e) => (
+                e.dx.unwrap_or(0.0).clamp(-480.0, 480.0),
+                e.dy.unwrap_or(0.0).clamp(-480.0, 480.0),
+            ),
+            None => (0.0, 0.0),
+        }
     }
 }
 

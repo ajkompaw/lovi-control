@@ -12,6 +12,20 @@ use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
 };
 
+// Current per-element translation. Set by Look's element getters (c/a/on/z/g/t/tc)
+// and read by the drawing helpers, so every element can be nudged on its own.
+thread_local! {
+    static EL_OFF: std::cell::Cell<(f32, f32)> = std::cell::Cell::new((0.0, 0.0));
+}
+
+fn set_off(x: f32, y: f32) {
+    EL_OFF.with(|c| c.set((x, y)));
+}
+
+fn off() -> (f32, f32) {
+    EL_OFF.with(|c| c.get())
+}
+
 pub struct Look {
     pub accent: Rgb<u8>,
     pub accent2: Rgb<u8>,
@@ -77,26 +91,38 @@ impl Look {
             style: Style::new(cfg.elements.clone()),
         }
     }
+    /// Set the current element translation (used before draws that carry no getter).
+    pub fn el(&self, id: &str) {
+        let (x, y) = self.style.offset(id);
+        set_off(x, y);
+    }
     /// Element colour override, else the renderer default.
     pub fn c(&self, id: &str, def: Rgb<u8>) -> Rgb<u8> {
+        self.el(id);
         self.style.color(id).unwrap_or(def)
     }
     pub fn a(&self, id: &str, def: u8) -> u8 {
+        self.el(id);
         self.style.alpha(id).unwrap_or(def)
     }
     pub fn on(&self, id: &str) -> bool {
+        self.el(id);
         !self.style.hidden(id)
     }
     pub fn z(&self, id: &str, def: f32) -> f32 {
+        self.el(id);
         def * self.style.size(id).unwrap_or(1.0)
     }
     pub fn g(&self, id: &str, def: f32) -> f32 {
+        self.el(id);
         (self.glow * self.style.glow(id).unwrap_or(def)).clamp(0.0, 2.5)
     }
     pub fn t(&self, id: &str, def: &str) -> String {
+        self.el(id);
         self.style.text(id).map(|s| s.to_string()).unwrap_or_else(|| def.to_string())
     }
     pub fn tc(&self, id: &str, v: Option<u32>) -> Rgb<u8> {
+        self.el(id);
         self.style.color(id).unwrap_or_else(|| temp_color(v, self))
     }
     fn bold(&self) -> Option<String> {
@@ -201,9 +227,11 @@ impl Cv {
         RgbImage::from_raw(W as u32, H as u32, rgb).unwrap()
     }
     fn fill_path(&mut self, path: &Path, c: Rgb<u8>, a: u8) {
+        let (ox, oy) = off();
+        let t = Transform::from_translate(ox, oy);
         self.pm
             .as_mut()
-            .fill_path(path, &pt(c, a), FillRule::Winding, Transform::identity(), None);
+            .fill_path(path, &pt(c, a), FillRule::Winding, t, None);
     }
     fn stroke_path(&mut self, path: &Path, c: Rgb<u8>, a: u8, w: f32) {
         let st = Stroke {
@@ -212,9 +240,11 @@ impl Cv {
             line_join: LineJoin::Round,
             ..Default::default()
         };
+        let (ox, oy) = off();
+        let t = Transform::from_translate(ox, oy);
         self.pm
             .as_mut()
-            .stroke_path(path, &pt(c, a), &st, Transform::identity(), None);
+            .stroke_path(path, &pt(c, a), &st, t, None);
     }
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgb<u8>, a: u8) {
         if let Some(r) = Rect::from_xywh(x, y, w, h) {
@@ -306,9 +336,10 @@ impl Cv {
                 st.width = width;
                 st.line_cap = if caps { LineCap::Round } else { LineCap::Butt };
                 st.line_join = LineJoin::Round;
+                let (ox, oy) = off();
                 self.pm
                     .as_mut()
-                    .stroke_path(&p, &pt(c1, alpha), &st, Transform::identity(), None);
+                    .stroke_path(&p, &pt(c1, alpha), &st, Transform::from_translate(ox, oy), None);
             }
             return;
         }
@@ -330,9 +361,10 @@ impl Cv {
                 st.width = width;
                 st.line_cap = LineCap::Butt;
                 st.line_join = LineJoin::Round;
+                let (ox, oy) = off();
                 self.pm
                     .as_mut()
-                    .stroke_path(&p, &pt(col, alpha), &st, Transform::identity(), None);
+                    .stroke_path(&p, &pt(col, alpha), &st, Transform::from_translate(ox, oy), None);
             }
         }
         if caps {
@@ -454,6 +486,8 @@ fn text_anchor(
         "ms" => (x - w as f32 / 2.0, y - h as f32),
         _ => (x, y),
     };
+    let (ox, oy) = off();
+    let (tx, ty) = (tx + ox, ty + oy);
     p.text(
         img,
         size,
@@ -498,6 +532,8 @@ fn glow_text(
         "ms" => (x - w as f32 / 2.0, y - h as f32),
         _ => (x, y),
     };
+    let (ox, oy) = off();
+    let (tx, ty) = (tx + ox, ty + oy);
     let scale = scale.clamp(0.0, 2.0);
     let radius = ((radius as f32 * scale).round() as i32).max(1);
     let strength = ((strength as f32 * scale).round() as i32).max(1);
@@ -1686,17 +1722,21 @@ fn vidro(look: &Look, data: &Data, p: &Painter) -> RgbImage {
 
 fn rpg(look: &Look, data: &Data, p: &Painter) -> RgbImage {
     let mut small = RgbImage::new(160, 160);
+    look.el("bg_outer");
     let outer = look.c("bg_outer", Rgb([24, 32, 120]));
     fill_img_rect(&mut small, 0, 0, 160, 160, outer);
     fill_img_rect(&mut small, 3, 3, 154, 154, look.c("bg_inner", Rgb([248, 248, 248])));
+    look.el("bg_outer");
     fill_img_rect(&mut small, 6, 6, 148, 148, outer);
     fill_img_rect(&mut small, 6, 6, 148, 1, look.c("frame_light", Rgb([150, 150, 200])));
     let mono = look.mono();
     if look.on("title") {
-        p.text(&mut small, 13.0, 12, 8, &look.t("title", "STATUS"), look.c("title", Rgb([255, 220, 80])), &mono, Some(true), None, None);
+        let t = look.t("title", "STATUS");
+        text_anchor(&mut small, p, 13.0, 12.0, 8.0, &t, look.c("title", Rgb([255, 220, 80])), &mono, "tl", true);
     }
     if look.on("clock") {
-        text_anchor(&mut small, p, 11.0, 148.0, 12.0, &look.t("clock", &data.now.format("%H:%M").to_string()), look.c("clock", Rgb([248, 248, 248])), &mono, "ra", false);
+        let t = look.t("clock", &data.now.format("%H:%M").to_string());
+        text_anchor(&mut small, p, 11.0, 148.0, 12.0, &t, look.c("clock", Rgb([248, 248, 248])), &mono, "ra", false);
     }
     let rows = [
         (look.cpu_label.as_str(), data.cpu_temp, Some(data.cpu_load)),
@@ -1718,7 +1758,7 @@ fn rpg(look: &Look, data: &Data, p: &Painter) -> RgbImage {
             Rgb([230, 50, 40])
         };
         if look.on("label") {
-            p.text(&mut small, 11.0, 12, y, &label[..label.len().min(4)].to_uppercase(), look.c("label", Rgb([248, 248, 248])), &mono, Some(true), None, None);
+            text_anchor(&mut small, p, 11.0, 12.0, y as f32, &label[..label.len().min(4)].to_uppercase(), look.c("label", Rgb([248, 248, 248])), &mono, "tl", true);
         }
         if look.on("value") {
             let right = if let Some(t) = temp { format!("{} {:.0}/100", temp_str(Some(*t), look), frac * 100.0) } else { format!("{:.0}/100", frac * 100.0) };
@@ -1729,7 +1769,7 @@ fn rpg(look: &Look, data: &Data, p: &Painter) -> RgbImage {
             fill_img_rect(&mut small, 12, y + 14, 136, 1, look.c("bar_bg", Rgb([248, 248, 248])));
         }
         let w = ((136.0 * hp) as i32).max(0);
-        if w > 0 {
+        if w > 0 && look.on("bar_fill") {
             fill_img_rect(&mut small, 13, y + 15, w - 1, 3, col);
         }
     }
@@ -1737,6 +1777,9 @@ fn rpg(look: &Look, data: &Data, p: &Painter) -> RgbImage {
 }
 
 fn fill_img_rect(img: &mut RgbImage, x: i32, y: i32, w: i32, h: i32, c: Rgb<u8>) {
+    let (ox, oy) = off();
+    let x = x + ox as i32;
+    let y = y + oy as i32;
     for yy in y..y + h {
         for xx in x..x + w {
             if xx >= 0 && yy >= 0 && (xx as u32) < img.width() && (yy as u32) < img.height() {
@@ -1765,6 +1808,7 @@ fn barras(look: &Look, data: &Data, p: &Painter) -> RgbImage {
         if look.on("track") {
             cv.rrect(x, top, bw, bottom - top, 14.0, look.c("track", look.muted), look.a("track", 35));
         }
+        look.el(id);
         let h = (bottom - top) * frac.clamp(0.02, 1.0) as f32;
         let steps = 18;
         for s in 0..steps {

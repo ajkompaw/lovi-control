@@ -2145,6 +2145,7 @@ impl Designer {
                 s.base_cfg = v.clone();
             }
         }
+        s.preview_dirty = s.renderer.is_some();
         if let Ok(txt) = std::fs::read_to_string(app_dir().join("weather-config.json")) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
                 s.wx_city = v.get("city").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -2569,6 +2570,40 @@ impl Designer {
                                 e.alpha = if a == 255 { None } else { Some(a) };
                                 tweak = true;
                             }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let mut dx = e.dx.unwrap_or(0.0);
+                        let mut dy = e.dy.unwrap_or(0.0);
+                        let moving = dx.abs() > 0.01 || dy.abs() > 0.01;
+                        ui.label(
+                            egui::RichText::new("move")
+                                .size(10.0)
+                                .color(if moving { ACCENT } else { SUB }),
+                        );
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut dx)
+                                    .speed(0.5)
+                                    .range(-240.0..=240.0)
+                                    .prefix("x "),
+                            )
+                            .changed()
+                        {
+                            e.dx = if dx.abs() < 0.01 { None } else { Some(dx) };
+                            tweak = true;
+                        }
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut dy)
+                                    .speed(0.5)
+                                    .range(-240.0..=240.0)
+                                    .prefix("y "),
+                            )
+                            .changed()
+                        {
+                            e.dy = if dy.abs() < 0.01 { None } else { Some(dy) };
+                            tweak = true;
                         }
                     });
                     if row_changed || tweak {

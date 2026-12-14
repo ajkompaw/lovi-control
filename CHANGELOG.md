@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1 — reposition every part
+
+- **Move X / Y on every element.** Each part of each Digoo theme now has `x` and `y` offset fields (±240 px): drag them or type exact pixels. Offsets are stored as `dx` / `dy` in the theme's `elements` block.
+- Offsets apply inside the native draw pipeline for shapes, gradient arcs, sparklines, bars, cards, ticks, needles, blips, glow text and RPG pixel art, so a moved part keeps its colours, glow and alpha.
+- The Designer canvas renders saved overrides as soon as a theme opens, not only after the first edit.
+- Right-click an element → **Reset this element** clears its position too; **Reset all** resets the theme.
+- Defaults are unchanged until you move something.
+
 ## 0.7.0 — every Digoo element editable
 
 - **Per-element editor.** Select a Digoo theme in Designer and the right panel lists every visual part of that theme (14–22 parts): rings, arcs, ticks, needles, cards, rows, bars, labels, values, units, clock, title, glow blobs and backgrounds.
