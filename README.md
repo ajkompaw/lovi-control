@@ -62,11 +62,11 @@ Measured on the same machine:
 
 | | Vendor app | Lovi Control (dashboard) | Lovi Control (video overlay) |
 |---|---:|---:|---:|
-| CPU | 2.50 % of 12 threads | **0.10 %** | **0.53 %** |
+| CPU | 2.50 % of 12 threads | **0.10 %** | **1.02 %** |
 | RAM | 855 MB | **~40 MB** | **~53 MB** |
 | Processes | 5 | **1** | **1** |
 
-The overlay column is a 20 fps clip behind widgets, with widgets composed at 10 fps. Without video, the dashboard figures apply. The daemon keeps frames on disk, so memory does not grow with clip length.
+The overlay column is a 20 fps clip behind a 7-widget theme (cover art, spectrum, lyrics, weather, rings), with widgets composed at 10 fps. Without video, the dashboard figures apply. The daemon keeps frames on disk, so memory does not grow with clip length.
 
 ## Features
 

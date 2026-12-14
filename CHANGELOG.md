@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.17
+
+- **Album art is cached, not re-scaled every frame.** The now-playing widget ran a Lanczos resize of the cover to its widget size on every composed frame. It is now cached per track + size (one cover retained).
+- **Spectrum bars write directly into the pixel buffer** instead of `put_pixel` with per-pixel bounds checks.
+- Measured on the 7-widget custom overlay at 20 fps (widgets composed at 10 fps): **1.46% → 1.02%** of a 12-thread machine. The remaining cost is the theme's widget mix (weather icons, rings, lyrics, spectrum), not the daemon loop.
+
 ## 0.5.16
 
 - **CJK lyrics are romanized.** Chinese lines become pinyin with tone marks (`nǐ hǎo shì jiè`), Japanese lines become Hepburn romaji with word spacing using IPADIC readings (`tōkyō wa kyō mo ame desu`), and Korean/Cyrillic/other scripts are transliterated. The original text is kept in `lyrics.json`; the panel and Designer/LCD preview render the romanized line.

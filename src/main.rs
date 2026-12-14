@@ -1524,13 +1524,22 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
                 } else {
                     (y + hh - bh, y + hh)
                 };
-                for row in top.max(y)..bot.min(y + hh) {
+                let x0 = bx.max(0);
+                let x1 = (bx + bw as i32).min(x + ww).min(W as i32);
+                if x1 <= x0 {
+                    continue;
+                }
+                let row0 = top.max(y).max(0);
+                let row1 = bot.min(y + hh).min(H as i32);
+                for row in row0..row1 {
                     let t = if bot > top { (row - top) as f32 / (bot - top) as f32 } else { 0.0 };
                     let col = if grad { lerp_rgb(c1, c2, t) } else { c1 };
-                    for cx in bx..(bx + bw as i32).min(x + ww) {
-                        if cx >= 0 && row >= 0 && (cx as u32) < W && (row as u32) < H {
-                            img.put_pixel(cx as u32, row as u32, col);
-                        }
+                    let off = row as usize * W as usize * 3 + x0 as usize * 3;
+                    let end = off + (x1 - x0) as usize * 3;
+                    for px in img.as_mut()[off..end].chunks_exact_mut(3) {
+                        px[0] = col[0];
+                        px[1] = col[1];
+                        px[2] = col[2];
                     }
                 }
             }
@@ -1600,8 +1609,14 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
             if art_on {
                 match &np.art {
                     Some(a) => {
-                        let pic = cover_fit(a, art_s as u32, art_s as u32);
-                        image::imageops::overlay(img, &pic, x as i64, y as i64);
+                        let ckey = format!("__cover|{}|{}", np.key, art_s);
+                        if !cache.contains_key(&ckey) {
+                            cache.retain(|k, _| !k.starts_with("__cover|"));
+                            cache.insert(ckey.clone(), cover_fit(a, art_s as u32, art_s as u32));
+                        }
+                        if let Some(pic) = cache.get(&ckey) {
+                            image::imageops::overlay(img, pic, x as i64, y as i64);
+                        }
                     }
                     None => rounded_rect(img, x, y, art_s, art_s, w.radius.unwrap_or(0), parse_color(&w.bg, PANEL)),
                 }
