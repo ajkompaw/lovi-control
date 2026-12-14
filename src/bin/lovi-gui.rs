@@ -1929,6 +1929,10 @@ struct Designer {
     base_cfg: serde_json::Value,
     preview_dirty: bool,
     preview_at: Instant,
+    bounds: Vec<(String, digoo_style::ElementBounds)>,
+    sel_el: Option<String>,
+    drag_el: Option<(String, egui::Pos2, f32, f32)>,
+    drag_write: Instant,
 }
 
 fn be16(d: &[u8], o: usize) -> u16 {
@@ -2123,6 +2127,10 @@ impl Designer {
             base_cfg: serde_json::Value::Null,
             preview_dirty: false,
             preview_at: Instant::now(),
+            bounds: Vec::new(),
+            sel_el: None,
+            drag_el: None,
+            drag_write: Instant::now(),
         };
         if let Ok(txt) = std::fs::read_to_string(app_dir().join("themes").join("custom.json")) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
@@ -2201,6 +2209,9 @@ impl Designer {
             let _ = bg;
         }
         self.elements.clear();
+        self.bounds.clear();
+        self.sel_el = None;
+        self.drag_el = None;
         self.base_cfg = serde_json::Value::Null;
         if let Ok(txt) = std::fs::read_to_string(app_dir().join("themes").join(format!("{name}.json"))) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
@@ -2321,11 +2332,19 @@ impl Designer {
         let outdir = dir.join("themes").join("live");
         let _ = std::fs::create_dir_all(&outdir);
         let out = outdir.join(format!("{}.png", self.theme_name));
+        let bpath = outdir.join(format!("{}.bounds.json", self.theme_name));
         let mut cmd = std::process::Command::new(&exe);
-        cmd.arg("--render-theme").arg(&src).arg(&out);
+        cmd.arg("--render-theme").arg(&src).arg(&out).arg(&bpath);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
         let _ = cmd.output();
+        if let Ok(txt) = std::fs::read_to_string(&bpath) {
+            if let Ok(m) = serde_json::from_str::<std::collections::HashMap<String, digoo_style::ElementBounds>>(&txt) {
+                let mut v: Vec<(String, digoo_style::ElementBounds)> = m.into_iter().collect();
+                v.sort_by_key(|(_, b)| b.order);
+                self.bounds = v;
+            }
+        }
         let prefix = format!("live-preview:{}:", self.theme_name);
         self.img_tex.retain(|k, _| !k.starts_with(&prefix));
     }
@@ -2401,7 +2420,7 @@ impl Designer {
             });
         });
         ui.label(
-            egui::RichText::new("Each part: show/hide, colour, alpha, glow and size where it applies.")
+            egui::RichText::new("Click a part in the canvas to select it, then drag to move. Fields below also work.")
                 .size(10.5)
                 .color(MUTED),
         );
@@ -2514,11 +2533,16 @@ impl Designer {
                                 row_changed = true;
                             }
                         }
-                        let lbl = ui.label(
+                        let selected = self.sel_el.as_deref() == Some(d.id);
+                        let lbl = ui.add(egui::SelectableLabel::new(
+                            selected,
                             egui::RichText::new(d.label)
                                 .size(11.5)
                                 .color(if e.hidden.unwrap_or(false) { SUB } else { TEXT }),
-                        );
+                        ));
+                        if lbl.clicked() {
+                            self.sel_el = Some(d.id.to_string());
+                        }
                         let mut want_reset = false;
                         lbl.context_menu(|ui| {
                             if ui.button("Reset this element").clicked() {
@@ -3134,6 +3158,103 @@ impl Designer {
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         egui::Color32::WHITE,
                     );
+                }
+                let hovered = ptr.and_then(|p| {
+                    if !rect.contains(p) {
+                        return None;
+                    }
+                    self.bounds.iter().rev().find_map(|(id, b)| {
+                        let r = egui::Rect::from_min_size(
+                            rect.min + egui::vec2(b.x, b.y),
+                            egui::vec2(b.w.max(2.0), b.h.max(2.0)),
+                        );
+                        if r.contains(p) {
+                            Some((id.clone(), r))
+                        } else {
+                            None
+                        }
+                    })
+                });
+                let over = ptr.map(|p| rect.contains(p)).unwrap_or(false);
+                if over {
+                    for (_id, b) in &self.bounds {
+                        let r = egui::Rect::from_min_size(
+                            rect.min + egui::vec2(b.x, b.y),
+                            egui::vec2(b.w, b.h),
+                        );
+                        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(18)));
+                    }
+                }
+                let label_of = |id: &str| -> String {
+                    digoo_style::defs(&name)
+                        .iter()
+                        .find(|d| d.id == id)
+                        .map(|d| d.label.to_string())
+                        .unwrap_or_else(|| id.to_string())
+                };
+                if let Some(id) = &self.sel_el {
+                    if let Some((_, b)) = self.bounds.iter().find(|(i, _)| i == id) {
+                        let r = egui::Rect::from_min_size(
+                            rect.min + egui::vec2(b.x, b.y),
+                            egui::vec2(b.w, b.h),
+                        );
+                        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.6, ACCENT));
+                    }
+                }
+                if let Some((id, r)) = &hovered {
+                    painter.rect_stroke(*r, 0.0, egui::Stroke::new(1.0, ACCENT));
+                    let lp = egui::pos2(
+                        (r.min.x + 2.0).max(rect.min.x + 2.0),
+                        (r.min.y - 2.0).max(rect.min.y + 11.0),
+                    );
+                    painter.text(
+                        lp,
+                        egui::Align2::LEFT_BOTTOM,
+                        label_of(id),
+                        egui::FontId::proportional(10.0),
+                        ACCENT,
+                    );
+                }
+                if resp.drag_started() {
+                    if let Some((id, _)) = &hovered {
+                        let (sx, sy) = self
+                            .elements
+                            .get(id)
+                            .map(|e| (e.dx.unwrap_or(0.0), e.dy.unwrap_or(0.0)))
+                            .unwrap_or((0.0, 0.0));
+                        self.drag_el = Some((id.clone(), ptr.unwrap_or(rect.min), sx, sy));
+                        self.sel_el = Some(id.clone());
+                    }
+                }
+                if resp.dragged() {
+                    if let Some((id, origin, sx, sy)) = self.drag_el.clone() {
+                        if let Some(p) = ptr {
+                            let dx = (sx + p.x - origin.x).round().clamp(-240.0, 240.0);
+                            let dy = (sy + p.y - origin.y).round().clamp(-240.0, 240.0);
+                            let e = self.elements.entry(id).or_default();
+                            e.dx = if dx.abs() < 0.01 { None } else { Some(dx) };
+                            e.dy = if dy.abs() < 0.01 { None } else { Some(dy) };
+                            self.preview_dirty = true;
+                            if self.drag_write.elapsed() > Duration::from_millis(80) {
+                                self.drag_write = Instant::now();
+                                self.write_style();
+                            }
+                        }
+                    }
+                }
+                if resp.drag_stopped() {
+                    if self.drag_el.is_some() {
+                        self.write_style();
+                    }
+                    self.drag_el = None;
+                }
+                if resp.clicked() {
+                    self.sel_el = hovered.as_ref().map(|(id, _)| id.clone());
+                }
+                if self.drag_el.is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                } else if hovered.is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                 }
             }
 

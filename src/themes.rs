@@ -3,7 +3,8 @@
 //! beyond the bundled OFL fonts. Coordinates, colours and glow follow the
 //! original drawings, with English labels and configurable accents.
 
-use crate::digoo_style::Style;
+use crate::digoo_style::{ElementBounds, Style};
+use std::collections::HashMap;
 use crate::{parse_color, Config, Hist, Painter, Stats, W, H};
 use image::{Rgb, RgbImage};
 use std::collections::VecDeque;
@@ -16,6 +17,11 @@ use tiny_skia::{
 // and read by the drawing helpers, so every element can be nudged on its own.
 thread_local! {
     static EL_OFF: std::cell::Cell<(f32, f32)> = std::cell::Cell::new((0.0, 0.0));
+    static EL_ID: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    static EL_BOUNDS: std::cell::RefCell<HashMap<String, ElementBounds>> =
+        std::cell::RefCell::new(HashMap::new());
+    static EL_ORDER: std::cell::Cell<u32> = std::cell::Cell::new(0);
+    static EL_RECORD: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
 
 fn set_off(x: f32, y: f32) {
@@ -24,6 +30,84 @@ fn set_off(x: f32, y: f32) {
 
 fn off() -> (f32, f32) {
     EL_OFF.with(|c| c.get())
+}
+
+fn set_current(id: &str) {
+    if !EL_RECORD.with(|c| c.get()) {
+        return;
+    }
+    EL_ID.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_str() != id {
+            c.clear();
+            c.push_str(id);
+        }
+    });
+}
+
+/// Union a part's drawn rectangle into its hitbox (logical 480-space).
+fn add_bounds(x: f32, y: f32, w: f32, h: f32) {
+    if !EL_RECORD.with(|c| c.get()) {
+        return;
+    }
+    if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let (ox, oy) = off();
+    let (x, y) = (x + ox, y + oy);
+    let (x1, y1) = (x + w, y + h);
+    EL_ID.with(|idc| {
+        let id = idc.borrow();
+        if id.is_empty() {
+            return;
+        }
+        EL_BOUNDS.with(|m| {
+            let mut map = m.borrow_mut();
+            if let Some(b) = map.get_mut(id.as_str()) {
+                let nx = b.x.min(x);
+                let ny = b.y.min(y);
+                let nx1 = (b.x + b.w).max(x1);
+                let ny1 = (b.y + b.h).max(y1);
+                b.x = nx;
+                b.y = ny;
+                b.w = nx1 - nx;
+                b.h = ny1 - ny;
+            } else {
+                let order = EL_ORDER.with(|o| {
+                    let v = o.get();
+                    o.set(v + 1);
+                    v
+                });
+                map.insert(id.clone(), ElementBounds { x, y, w, h, order });
+            }
+        });
+    });
+}
+
+pub fn enable_bounds() {
+    EL_RECORD.with(|c| c.set(true));
+    reset_bounds();
+}
+
+pub fn reset_bounds() {
+    EL_BOUNDS.with(|m| m.borrow_mut().clear());
+    EL_ORDER.with(|o| o.set(0));
+    set_current("");
+}
+
+pub fn bounds() -> HashMap<String, ElementBounds> {
+    EL_BOUNDS.with(|m| m.borrow().clone())
+}
+
+fn scale_bounds(f: f32) {
+    EL_BOUNDS.with(|m| {
+        for b in m.borrow_mut().values_mut() {
+            b.x *= f;
+            b.y *= f;
+            b.w *= f;
+            b.h *= f;
+        }
+    });
 }
 
 pub struct Look {
@@ -95,6 +179,7 @@ impl Look {
     pub fn el(&self, id: &str) {
         let (x, y) = self.style.offset(id);
         set_off(x, y);
+        set_current(id);
     }
     /// Element colour override, else the renderer default.
     pub fn c(&self, id: &str, def: Rgb<u8>) -> Rgb<u8> {
@@ -227,6 +312,8 @@ impl Cv {
         RgbImage::from_raw(W as u32, H as u32, rgb).unwrap()
     }
     fn fill_path(&mut self, path: &Path, c: Rgb<u8>, a: u8) {
+        let b = path.bounds();
+        add_bounds(b.x(), b.y(), b.width(), b.height());
         let (ox, oy) = off();
         let t = Transform::from_translate(ox, oy);
         self.pm
@@ -234,6 +321,9 @@ impl Cv {
             .fill_path(path, &pt(c, a), FillRule::Winding, t, None);
     }
     fn stroke_path(&mut self, path: &Path, c: Rgb<u8>, a: u8, w: f32) {
+        let b = path.bounds();
+        let h = w / 2.0;
+        add_bounds(b.x() - h, b.y() - h, b.width() + w, b.height() + w);
         let st = Stroke {
             width: w,
             line_cap: LineCap::Round,
@@ -337,6 +427,9 @@ impl Cv {
                 st.line_cap = if caps { LineCap::Round } else { LineCap::Butt };
                 st.line_join = LineJoin::Round;
                 let (ox, oy) = off();
+                let b = p.bounds();
+                let h = width / 2.0;
+                add_bounds(b.x() - h, b.y() - h, b.width() + width, b.height() + width);
                 self.pm
                     .as_mut()
                     .stroke_path(&p, &pt(c1, alpha), &st, Transform::from_translate(ox, oy), None);
@@ -362,6 +455,9 @@ impl Cv {
                 st.line_cap = LineCap::Butt;
                 st.line_join = LineJoin::Round;
                 let (ox, oy) = off();
+                let b = p.bounds();
+                let h = width / 2.0;
+                add_bounds(b.x() - h, b.y() - h, b.width() + width, b.height() + width);
                 self.pm
                     .as_mut()
                     .stroke_path(&p, &pt(col, alpha), &st, Transform::from_translate(ox, oy), None);
@@ -486,6 +582,7 @@ fn text_anchor(
         "ms" => (x - w as f32 / 2.0, y - h as f32),
         _ => (x, y),
     };
+    add_bounds(tx, ty, w as f32, h as f32);
     let (ox, oy) = off();
     let (tx, ty) = (tx + ox, ty + oy);
     p.text(
@@ -532,6 +629,8 @@ fn glow_text(
         "ms" => (x - w as f32 / 2.0, y - h as f32),
         _ => (x, y),
     };
+    let pad_b = (radius.max(1) * 3) as f32;
+    add_bounds(tx - pad_b, ty - pad_b, w as f32 + pad_b * 2.0, h as f32 + pad_b * 2.0);
     let (ox, oy) = off();
     let (tx, ty) = (tx + ox, ty + oy);
     let scale = scale.clamp(0.0, 2.0);
@@ -1773,10 +1872,12 @@ fn rpg(look: &Look, data: &Data, p: &Painter) -> RgbImage {
             fill_img_rect(&mut small, 13, y + 15, w - 1, 3, col);
         }
     }
+    scale_bounds(3.0);
     image::imageops::resize(&small, W as u32, H as u32, image::imageops::FilterType::Nearest)
 }
 
 fn fill_img_rect(img: &mut RgbImage, x: i32, y: i32, w: i32, h: i32, c: Rgb<u8>) {
+    add_bounds(x as f32, y as f32, w as f32, h as f32);
     let (ox, oy) = off();
     let x = x + ox as i32;
     let y = y + oy as i32;
@@ -1841,6 +1942,7 @@ pub fn animated(name: &str) -> bool {
 }
 
 pub fn render(name: &str, look: &Look, data: &Data, p: &Painter) -> Option<RgbImage> {
+    reset_bounds();
     Some(match name {
         "neon" => neon(look, data, p),
         "grade" => grade(look, data, p),

@@ -2565,9 +2565,16 @@ fn main() -> Result<()> {
             }
             let data = themes::Data::from_stats(&st, &hist);
             let name = cfg.renderer.clone().unwrap_or_default();
+            if args.get(3).is_some() {
+                themes::enable_bounds();
+            }
             let img = themes::render(&name, &themes::Look::from_config(&cfg), &data, &p)
                 .ok_or_else(|| anyhow!("unknown theme renderer: {name}"))?;
             img.save(out)?;
+            if let Some(bp) = args.get(3) {
+                let b = themes::bounds();
+                std::fs::write(bp, serde_json::to_string_pretty(&b)?)?;
+            }
             println!("wrote {out}");
         }
         "--render" => {

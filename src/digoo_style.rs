@@ -123,6 +123,15 @@ pub const CSG: u8 = COLOR | SIZE | GLOW | HIDE;
 pub const CSGT: u8 = COLOR | SIZE | GLOW | HIDE | TEXT;
 pub const T: u8 = SIZE | HIDE | TEXT;
 
+#[derive(Clone, Copy, Serialize, Deserialize, Debug)]
+pub struct ElementBounds {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub order: u32,
+}
+
 #[derive(Clone, Copy)]
 pub struct ElemDef {
     pub id: &'static str,

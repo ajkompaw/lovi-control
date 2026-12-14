@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.2 — select and drag parts on the canvas
+
+- **Click to select, drag to move.** In Designer, any part of a Digoo theme can now be picked directly on the 480x480 canvas. Hovering outlines the selectable parts; clicking selects one (accent outline + name) and highlights its row in the Elements list; dragging moves it.
+- Hitboxes are measured by the renderer itself: every shape, stroke, text glyph and glow records its own rect, so selection matches what is actually drawn (topmost part wins).
+- Dragging updates `dx` / `dy` live, writes the theme at ~80 ms intervals, re-renders the canvas and hot-reloads the panel. The X/Y fields stay in sync.
+- Hover/selected boxes and the element name are drawn over the preview; the list uses a selectable row.
+- `--render-theme <theme> <out.png> <bounds.json>` now also writes the per-element hitboxes.
+- Defaults unchanged; the list still offers colours, alpha, glow, size, visibility, labels and exact X/Y.
+
 ## 0.7.1 — reposition every part
 
 - **Move X / Y on every element.** Each part of each Digoo theme now has `x` and `y` offset fields (±240 px): drag them or type exact pixels. Offsets are stored as `dx` / `dy` in the theme's `elements` block.
