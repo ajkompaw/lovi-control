@@ -1,6 +1,6 @@
 [package]
 name = "lovi-rust"
-version = "0.5.15"
+version = "0.5.16"
 edition = "2021"
 
 [dependencies]
@@ -19,6 +19,9 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 windows = { version = "0.62", features = ["Foundation", "Media_Control", "Media_Playback", "Media_Core", "Storage_Streams", "Win32_System_WinRT", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
 rfd = "0.15"
+pinyin = "0.11.0"
+deunicode = "1.6.2"
+sabiyomi = "0.1.0"
 
 [[bin]]
 name = "lovi-rust"

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.16
+
+- **CJK lyrics are romanized.** Chinese lines become pinyin with tone marks (`nǐ hǎo shì jiè`), Japanese lines become Hepburn romaji with word spacing using IPADIC readings (`tōkyō wa kyō mo ame desu`), and Korean/Cyrillic/other scripts are transliterated. The original text is kept in `lyrics.json`; the panel and Designer/LCD preview render the romanized line.
+- Anything that cannot be romanized falls back to **Microsoft YaHei**, so kanji/kana never render as empty boxes.
+- Note: the Japanese dictionary is embedded (via `sabiyomi` / IPADIC), so the binary grows by ~42 MB. It loads lazily on the first Japanese line, so English/Chinese-only sessions do not pay the memory cost.
+
 ## 0.5.15
 
 - **Fast lyrics no longer flash the previous line.** The Windows media-session position can lag the interpolated clock by up to one 0.9 s poll; when lyric lines are shorter than that, the index stepped back and showed the prior line before catching up. Backward jumps under 2.5 s on the same playing track are now ignored, while real seeks (larger rewinds) still apply. The corrected position is also what `nowplaying.json` publishes, so the Designer/LCD preview follows the panel.

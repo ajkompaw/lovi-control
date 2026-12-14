@@ -12,6 +12,7 @@ mod audio;
 mod lyrics;
 mod panel;
 mod weather;
+mod romanize;
 
 use ab_glyph::{FontArc, PxScale};
 use anyhow::{anyhow, Context, Result};
@@ -1428,14 +1429,17 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
                 let start = if synced { cur.saturating_sub(before) } else { 0 };
                 let end = (start + n).min(ly.lines.len());
                 let mut yy = y + hh / 2 - asz as i32 / 2 - ((cur - start) as i32) * (isz as i32 + gap);
+                let cjk_font = Some("C:\\Windows\\Fonts\\msyh.ttc".to_string());
                 for li in start..end {
                     let l = &ly.lines[li];
+                    let line_text = if l.rom.is_empty() { &l.text } else { &l.rom };
+                    let fam_use = if romanize::has_cjk(line_text) { &cjk_font } else { fam };
                     let active = synced && li == cur;
                     let sz = if active { asz } else { isz };
                     let col = if active { tcol } else { lcol };
-                    let s = fit_text(p, sz, &l.text, ww, fam, b, i);
+                    let s = fit_text(p, sz, line_text, ww, fam_use, b, i);
                     if !s.is_empty() {
-                        let sw = text_w(p, sz, &s, fam, b, i);
+                        let sw = text_w(p, sz, &s, fam_use, b, i);
                         if active {
                             let hb = w.hl_bg.clone().unwrap_or_else(|| "#000000B0".into());
                             let hc = parse_color(&Some(hb.clone()), Rgb([0, 0, 0]));
@@ -1453,7 +1457,7 @@ fn draw_widget(img: &mut RgbImage, w: &Widget, st: &Stats, hist: &Hist, p: &Pain
                                 ha,
                             );
                         }
-                        p.text(img, sz, x + (ww - sw) / 2, yy, &s, col, fam, b, i, if active { u } else { None });
+                        p.text(img, sz, x + (ww - sw) / 2, yy, &s, col, fam_use, b, i, if active { u } else { None });
                     }
                     yy += sz as i32 + gap;
                 }
@@ -2192,10 +2196,13 @@ fn poll_lyrics(
         if k == *ly_key {
             ly.key = k;
             ly.lines = r.unwrap_or_default();
+            for l in &mut ly.lines {
+                l.rom = romanize::romanize(&l.text);
+            }
             log_line(&format!("lyrics: {} lines", ly.lines.len()));
             let v = serde_json::json!({
                 "key": ly.key,
-                "lines": ly.lines.iter().map(|l| serde_json::json!({"t": l.t, "text": l.text})).collect::<Vec<_>>(),
+                "lines": ly.lines.iter().map(|l| serde_json::json!({"t": l.t, "text": l.text, "rom": l.rom})).collect::<Vec<_>>(),
             });
             let _ = fs::write(dir.join("lyrics.json"), v.to_string());
         }
@@ -2337,6 +2344,22 @@ fn main() -> Result<()> {
                 None => println!("no media session"),
             }
         }
+        "--romanize" => {
+            let text = match args.get(1) {
+                Some(p) if p.starts_with('@') => fs::read_to_string(&p[1..]).unwrap_or_default(),
+                Some(p) => p.clone(),
+                None => String::new(),
+            };
+            if text.contains('\n') {
+                for line in text.lines() {
+                    if !line.trim().is_empty() {
+                        println!("{}", romanize::romanize(line));
+                    }
+                }
+            } else {
+                println!("{}", romanize::romanize(text.trim()));
+            }
+        }
         "--temps" => {
             let mut sensors = Sensors::new();
             let st = sensors.read();
@@ -2395,6 +2418,7 @@ fn main() -> Result<()> {
                                 .map(|l| lyrics::Line {
                                     t: l.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0),
                                     text: l.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                    rom: romanize::romanize(l.get("text").and_then(|x| x.as_str()).unwrap_or("")),
                                 })
                                 .collect()
                         })
@@ -2544,6 +2568,7 @@ fn main() -> Result<()> {
                                 .map(|l| lyrics::Line {
                                     t: l.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0),
                                     text: l.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                    rom: romanize::romanize(l.get("text").and_then(|x| x.as_str()).unwrap_or("")),
                                 })
                                 .collect()
                         })

@@ -8,6 +8,8 @@ use crate::weather;
 pub struct Line {
     pub t: f64,
     pub text: String,
+    /// Latin-script version (pinyin / romaji / transliteration), empty when not needed.
+    pub rom: String,
 }
 
 /// Parse LRC: `[mm:ss.xx] text`, possibly several timestamps on one line.
@@ -36,7 +38,7 @@ pub fn parse_lrc(src: &str) -> Vec<Line> {
             continue;
         }
         for t in times {
-            out.push(Line { t, text: text.clone() });
+            out.push(Line { t, text: text.clone(), rom: String::new() });
         }
     }
     out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
@@ -68,7 +70,7 @@ fn from_value(v: &Value) -> Option<Vec<Line>> {
             .lines()
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty())
-            .map(|text| Line { t: -1.0, text })
+            .map(|text| Line { t: -1.0, text, rom: String::new() })
             .collect();
         if !lines.is_empty() {
             return Some(lines);

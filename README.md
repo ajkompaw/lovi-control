@@ -78,7 +78,7 @@ The overlay column is a 20 fps clip behind widgets, with widgets composed at 10 
 - **Video / image overlays** — play an MKV/MP4 clip behind your widgets, or use a still image, with crop.
 - **Now playing** — title, artist, cover art and progress from the Windows media session (Spotify, YouTube Music, browsers, VLC…), via SMTC.
 - **Audio spectrum** — WASAPI loopback capture (what the speakers are playing, not the microphone) → FFT → 4–64 bars, vertical or mirrored, optional gradient, rendered at 20 fps.
-- **Synced lyrics** — LRCLIB lookup for the current track; the active line is highlighted on an optional translucent pill so it stays readable over video, and it follows playback, with plain-text fallback when no timings exist.
+- **Synced lyrics** — LRCLIB lookup for the current track; the active line is highlighted on an optional translucent pill so it stays readable over video, and it follows playback, with plain-text fallback when no timings exist. Chinese is shown as pinyin, Japanese as Hepburn romaji, other scripts transliterated.
 - **Weather** — current conditions + 3-day forecast from Open-Meteo (no API key), procedurally drawn icons with day/night variants.
 - **Game FPS** — current FPS, source app and frame-rate sparkline read from the RivaTuner Statistics Server shared memory (ships with MSI Afterburner).
 - **Autostart toggle** in the UI, and a single daemon that owns the USB port.

@@ -2748,7 +2748,12 @@ impl Designer {
                                     .map(|l| {
                                         (
                                             l.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0),
-                                            l.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                            l.get("rom")
+                                                .and_then(|x| x.as_str())
+                                                .filter(|s| !s.is_empty())
+                                                .or_else(|| l.get("text").and_then(|x| x.as_str()))
+                                                .unwrap_or("")
+                                                .to_string(),
                                         )
                                     })
                                     .collect()
@@ -4222,7 +4227,12 @@ fn paint_widgets(
                             .map(|l| {
                                 (
                                     l.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0),
-                                    l.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                    l.get("rom")
+                                        .and_then(|x| x.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .or_else(|| l.get("text").and_then(|x| x.as_str()))
+                                        .unwrap_or("")
+                                        .to_string(),
                                 )
                             })
                             .collect()
