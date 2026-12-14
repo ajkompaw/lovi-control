@@ -941,8 +941,20 @@ impl NowPlaying {
         if self.last.elapsed() < Duration::from_millis(900) {
             return;
         }
+        let elapsed = self.last.elapsed().as_secs_f64();
         self.last = Instant::now();
-        let t = smtc::fetch();
+        let mut t = smtc::fetch();
+        // SMTC position can lag the extrapolated clock by up to one poll. For fast
+        // lyrics that small backward jump re-shows the previous line, so ignore
+        // sub-2.5 s rewinds on the same track (real seeks are larger).
+        if let (Some(old), Some(new)) = (&self.track, &mut t) {
+            if old.playing && new.playing && old.key() == new.key() {
+                let est = old.pos + elapsed;
+                if new.pos < est - 0.25 && est - new.pos < 2.5 {
+                    new.pos = if new.len > 0.0 { est.min(new.len) } else { est };
+                }
+            }
+        }
         let key = match &t {
             Some(t) if t.has_meta() => t.key(),
             _ => String::new(),
